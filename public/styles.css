@@ -6,7 +6,7 @@ body {
   align-items: center;
   margin: 0;
   padding: 0;
-  background-color: var(--bg-color);
+  background-color: #f0f0f0;
   transition: background-color 0.3s, color 0.3s;
   min-height: 100vh; /* Ensures footer is at the bottom */
   -webkit-tap-highlight-color: rgba(0, 0, 0, 0); /* iOS Safari */
@@ -14,12 +14,11 @@ body {
   user-select: none; /* Disable text selection */
   -ms-touch-action: manipulation; /* IE 10 */
   touch-action: manipulation; /* Non-prefixed version, currently supported by Chrome, Edge, and Firefox */
-  color: var(--text-color);
 }
 
 header {
   width: 100%;
-  background-color: var(--primary-color);
+  background-color: #004d40; /* 深绿色 */
   color: white;
   padding: 15px 20px;
   display: flex;
@@ -28,7 +27,7 @@ header {
   position: fixed;
   top: 0;
   left: 0;
-  box-shadow: 0 2px 4px var(--shadow-color);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
   z-index: 1000;
   transition: transform 0.3s ease-in-out, height 0.3s ease-in-out,
     padding 0.3s ease-in-out;
@@ -43,8 +42,6 @@ header h1 {
 .header-buttons {
   display: flex;
   align-items: center;
-  align-items: baseline;
-  transition: font-size 0.3s ease-in-out;
 }
 
 header a {
@@ -60,27 +57,13 @@ header button {
   border: none;
   color: white;
   cursor: pointer;
+  margin-right: 40px; /* Keep the original margin-right */
   transition: font-size 0.3s ease-in-out;
-  display: flex;
-}
-
-header button img {
-  width: 26px;
-  height: 26px;
-  transition: font-size 0.3s ease-in-out;
-  margin-right: 0.1em;
-}
-
-header a img {
-  width: 26px;
-  height: 26px;
-  transition: font-size 0.3s ease-in-out;
-  margin-right: 0.1em;
 }
 
 footer {
   width: 100%;
-  background-color: var(--primary-color);
+  background-color: #004d40; /* 深绿色 */
   color: white;
   text-align: center;
   padding: 10px 0;
@@ -97,7 +80,7 @@ footer a {
 .load-more {
   padding: 10px 20px;
   margin: 20px 0;
-  background-color: var(--primary-color);
+  background-color: #004d40; /* 深绿色 */
   color: white;
   border: none;
   border-radius: 5px;
@@ -115,9 +98,6 @@ footer a {
 }
 
 .load-more.loading::after {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   content: "";
   border: 2px solid #fff;
   border-top: 2px solid transparent;
@@ -139,108 +119,13 @@ footer a {
 
 /* Dark theme styles */
 body.dark {
-  background-color: #2d2d2d;
+  background-color: #121212;
   color: #e0e0e0;
-  --primary-color: #3d3d3d;
-  --text-color: #e0e0e0;
-  --bg-color: #121212;
-  --shadow-color: rgba(0, 0, 0, 0.6);
 }
 
 body.dark header,
 body.dark footer {
-  background-color: #3d3d3d;
-  border-bottom: 1px solid #4d4d4d;
-}
-
-body.dark .tag-filter {
-  background-color: #3d3d3d;
-}
-
-body.dark .tag {
-  background-color: #4d4d4d;
-  color: #e0e0e0;
-}
-
-body.dark .modal {
-  background-color: rgba(61, 61, 61, 0.9);
-}
-
-body.dark .modal-content {
-  background-color: #4d4d4d;
-}
-
-body.dark #exif-info {
-  color: #e0e0e0;
-}
-
-/* 加载原图按钮样式 */
-.load-original-btn {
-  position: fixed;
-  bottom: 20px;
-  right: 20px;
-  background-color: var(--primary-color);
-  color: white;
-  border: none;
-  padding: 12px 20px;
-  border-radius: 25px;
-  cursor: pointer;
-  font-size: 14px;
-  font-weight: 500;
-  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
-  transition: all 0.3s ease;
-  z-index: 1002;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-height: 44px;
-}
-
-.load-original-btn:hover {
-  background-color: var(--primary-color-dark);
-  transform: translateY(-2px);
-  box-shadow: 0 6px 12px rgba(0, 0, 0, 0.3);
-}
-
-.load-original-btn:active {
-  transform: translateY(0);
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
-}
-
-/* 按钮加载状态 */
-.load-original-btn.loading {
-  cursor: not-allowed;
-  pointer-events: none;
-}
-
-.load-original-btn .spinner {
-  width: 16px;
-  height: 16px;
-  border: 2px solid transparent;
-  border-top: 2px solid white;
-  border-radius: 50%;
-  animation: spin 1s linear infinite;
-  flex-shrink: 0;
-  display: block;
-}
-
-.load-original-btn span {
-  display: block;
-  line-height: 1;
-  white-space: nowrap;
-}
-
-/* 深色主题下的按钮样式 */
-body.dark .load-original-btn {
-  background-color: var(--primary-color);
-  color: white;
-  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.4);
-}
-
-body.dark .load-original-btn:hover {
-  background-color: var(--primary-color-dark);
-  box-shadow: 0 6px 12px rgba(0, 0, 0, 0.5);
+  background-color: #1e1e1e;
 }
 
 /* Loading animation */
@@ -257,13 +142,12 @@ body.dark .load-original-btn:hover {
 
 #loading::after {
   content: "";
-  border: 4px solid var(--primary-color);
+  border: 4px solid #004d40;
   border-top: 4px solid transparent;
   border-radius: 50%;
   width: 40px;
   height: 40px;
   animation: spin 1s linear infinite;
-  will-change: transform; /* 优化动画性能 */
 }
 
 #loading.hidden {
@@ -316,146 +200,4 @@ body.dark .load-original-btn:hover {
   header button {
     margin-right: 50px;
   }
-}
-
-/* 浅色模式 */
-:root {
-  --primary-color: #4CAF50; /* 统一绿色主题色 */
-  --background-color: #ffffff;
-  --text-color: #333333;
-  --header-bg: #f5f5f5;
-  --button-bg: #4CAF50; /* 统一绿色 */
-  --button-text: #ffffff;
-  --tag-bg: #4CAF50; /* 统一绿色 */
-  --tag-text: #ffffff;
-  --modal-bg: rgba(255, 255, 255, 0.9);
-  --modal-text: #333333;
-}
-
-/* 深色模式 */
-.dark {
-  --primary-color: #4CAF50; /* 保持绿色主题 */
-  --background-color: #121212;
-  --text-color: #e0e0e0;
-  --header-bg: #1e1e1e;
-  --button-bg: #4CAF50; /* 保持绿色 */
-  --button-text: #ffffff;
-  --tag-bg: #4CAF50; /* 保持绿色 */
-  --tag-text: #ffffff;
-  --modal-bg: rgba(18, 18, 18, 0.9);
-  --modal-text: #e0e0e0;
-}
-
-/* 使用变量替换原有颜色值 */
-header, footer, .load-more {
-    background-color: var(--primary-color);
-}
-
-body {
-    background-color: var(--bg-color);
-    color: var(--text-color);
-}
-
-.gallery img {
-    box-shadow: 0 4px 8px var(--shadow-color);
-}
-
-.tag-filter {
-    display: flex;
-    justify-content: center;
-    gap: 8px;
-    padding: 10px;
-    background-color: rgba(0, 0, 0, 0.08); /* 将透明度从0.05调整为0.08 */
-    position: sticky;
-    top: 0;
-    z-index: 1;
-}
-
-/* 优化暗黑模式下垂直标签栏的背景 */
-body.dark .tag-filter-vertical {
-    background-color: rgba(255, 255, 255, 0.1); /* 使用半透明白色背景，降低突兀感 */
-    /* 可根据需要调整内边距、圆角等其他样式 */
-}
-
-/* 加载指示器样式 */
-#temp-loading-msg {
-    text-align: center;
-    margin: 20px 0;
-    padding: 10px;
-    color: #777;
-    background-color: rgba(0, 0, 0, 0.05);
-    border-radius: 5px;
-    animation: fadeInOut 1.5s infinite alternate;
-}
-
-@keyframes fadeInOut {
-    from { opacity: 0.6; }
-    to { opacity: 1; }
-}
-
-/* 适配深色模式 */
-body.dark #temp-loading-msg {
-    color: #aaa;
-    background-color: rgba(255, 255, 255, 0.05);
-}
-
-/* 通知系统样式 */
-.notification-container {
-  position: fixed;
-  bottom: 20px;
-  right: 20px;
-  z-index: 9999;
-  display: flex;
-  flex-direction: column-reverse;
-  gap: 10px;
-  max-width: 300px;
-}
-
-.notification {
-  background-color: rgba(0, 0, 0, 0.7);
-  color: white;
-  padding: 12px 16px;
-  border-radius: 8px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
-  opacity: 0;
-  transform: translateX(50px);
-  transition: opacity 0.3s, transform 0.3s, top 0.3s;
-  position: relative;
-  word-wrap: break-word;
-  max-width: 100%;
-  font-size: 14px;
-  display: flex;
-  align-items: center;
-}
-
-.notification.show {
-  opacity: 1;
-  transform: translateX(0);
-}
-
-.notification.fade-out {
-  opacity: 0;
-  transform: translateY(-10px);
-}
-
-/* 带加载图标的通知 */
-.notification.with-spinner {
-  padding-left: 16px; /* 减小左侧内边距，与普通通知一致 */
-}
-
-.notification .spinner {
-  width: 18px;
-  height: 18px;
-  border: 2px solid rgba(255, 255, 255, 0.3);
-  border-radius: 50%;
-  border-top-color: #fff;
-  animation: spin 1s linear infinite;
-  margin-right: 10px;
-}
-
-/* 深色模式下的通知样式 */
-body.dark .notification {
-  background-color: #1e1e1e; /* 改为不透明背景 */
-  color: #f0f0f0;
-  border: 1px solid rgba(80, 80, 80, 0.5); /* 添加边框 */
 }

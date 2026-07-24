@@ -1,31 +1,21 @@
 {
-  "name": "gallery-portfolio-static",
+  "name": "gallery-portfolio",
   "version": "1.0.0",
-  "description": "个人摄影作品展示网站，支持Cloudflare Pages部署",
-  "main": "index.html",
-  "type": "module",
+  "description": "",
+  "main": "server.js",
   "scripts": {
-    "build": "echo '静态网站，无需构建'",
-    "dev": "echo '请使用本地服务器运行，如: npx serve .'",
-    "serve": "npx serve .",
-    "r2:generate-index": "node generate-gallery-index-r2.js",
-    "r2:generate-previews": "node generate-webp-thumbnail-r2.js"
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "start": "node server.js"
   },
-  "keywords": [
-    "gallery",
-    "portfolio",
-    "photography",
-    "static",
-    "cloudflare-pages"
-  ],
+  "keywords": [],
   "author": "",
   "license": "ISC",
-  "devDependencies": {
-    "serve": "^14.2.1"
-  },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.879.0",
-    "dotenv": "^17.2.1",
-    "sharp": "^0.34.3"
+    "@aws-sdk/client-s3": "^3.583.0",
+    "aws-sdk": "^2.1626.0",
+    "dotenv": "^16.4.5",
+    "exif-parser": "^0.1.12",
+    "express": "^4.19.2",
+    "sharp": "^0.33.4"
   }
 }

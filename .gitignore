@@ -2,8 +2,3 @@ node_modules
 .env
 draft.md
 package-lock.json
-
-# Cloudflare Workers
-.wrangler
-dist/
-worker/

@@ -1,0 +1,26 @@
+{
+  "items": [
+    {
+      "id": "replace-with-stable-photo-id",
+      "original": "https://images.example.com/gallery/photo-01.jpg",
+      "thumbnail": "https://images.example.com/gallery/preview/photo-01.jpg",
+      "width": 6000,
+      "height": 4000,
+      "title": "替换为真实作品标题",
+      "series": "替换为真实系列名称",
+      "year": "2026",
+      "caption": "替换为经过确认的作品说明",
+      "alt": "替换为对画面主体和必要语境的客观描述",
+      "variants": [
+        {
+          "url": "https://images.example.com/gallery/variants/photo-01-640.webp",
+          "width": 640
+        },
+        {
+          "url": "https://images.example.com/gallery/variants/photo-01-1280.webp",
+          "width": 1280
+        }
+      ]
+    }
+  ]
+}

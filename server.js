@@ -19,6 +19,11 @@ const MAX_IMAGE_LIST_PAGES = 100;
 const MAX_IMAGE_LIST_OBJECTS = 50_000;
 const MAX_IMAGE_LIST_ITEMS = 5_000;
 const MAX_IMAGE_LIST_RESPONSE_BYTES = 8 * 1024 * 1024;
+const DEFAULT_IMAGE_PAGE_LIMIT = 40;
+const MAX_IMAGE_PAGE_LIMIT = 100;
+const MAX_IMAGE_PAGE_FETCHES = 5;
+const MAX_IMAGE_CURSOR_LENGTH = 8 * 1024;
+const MAX_R2_CONTINUATION_TOKEN_LENGTH = 4 * 1024;
 const EXIF_RANGE_BYTES = 256 * 1024;
 const MAX_EXIF_OBJECT_BYTES = 50 * 1024 * 1024;
 const IMAGE_LIST_BROWSER_TTL = 30;
@@ -142,7 +147,98 @@ function getPreviewKey(key) {
 }
 
 function getPublicUrl(key) {
-  return `${IMAGE_BASE_URL}/${key}`;
+  const encodedKey = key
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+  return `${IMAGE_BASE_URL}/${encodedKey}`;
+}
+
+function invalidPagination(message) {
+  return new ServiceError(message, 400, 'INVALID_IMAGE_PAGINATION');
+}
+
+function encodeImageCursor(continuationToken) {
+  return Buffer.from(JSON.stringify({
+    v: 1,
+    prefix: IMAGE_PREFIX,
+    token: continuationToken,
+  })).toString('base64url');
+}
+
+function decodeImageCursor(cursor) {
+  if (
+    typeof cursor !== 'string'
+    || cursor.length === 0
+    || cursor.length > MAX_IMAGE_CURSOR_LENGTH
+    || !/^[A-Za-z0-9_-]+$/.test(cursor)
+  ) {
+    throw invalidPagination('Invalid cursor');
+  }
+
+  try {
+    const decoded = Buffer.from(cursor, 'base64url');
+    if (
+      decoded.length === 0
+      || decoded.length > MAX_IMAGE_CURSOR_LENGTH
+      || decoded.toString('base64url') !== cursor
+    ) {
+      throw invalidPagination('Invalid cursor');
+    }
+
+    const payload = JSON.parse(decoded.toString('utf8'));
+    const keys = payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? Object.keys(payload).sort()
+      : [];
+    if (
+      keys.length !== 3
+      || keys[0] !== 'prefix'
+      || keys[1] !== 'token'
+      || keys[2] !== 'v'
+      || payload.v !== 1
+      || payload.prefix !== IMAGE_PREFIX
+      || typeof payload.token !== 'string'
+      || payload.token.length === 0
+      || payload.token.length > MAX_R2_CONTINUATION_TOKEN_LENGTH
+    ) {
+      throw invalidPagination('Invalid cursor');
+    }
+    return payload.token;
+  } catch (error) {
+    if (error instanceof ServiceError) {
+      throw error;
+    }
+    throw invalidPagination('Invalid cursor');
+  }
+}
+
+function parseImagePagination(query) {
+  const params = query && typeof query === 'object' ? query : {};
+  const hasLimit = Object.prototype.hasOwnProperty.call(params, 'limit');
+  const hasCursor = Object.prototype.hasOwnProperty.call(params, 'cursor');
+
+  if (!hasLimit && !hasCursor) {
+    return null;
+  }
+
+  let limit = DEFAULT_IMAGE_PAGE_LIMIT;
+  if (hasLimit) {
+    if (
+      typeof params.limit !== 'string'
+      || !/^[1-9]\d{0,2}$/.test(params.limit)
+      || Number(params.limit) > MAX_IMAGE_PAGE_LIMIT
+    ) {
+      throw invalidPagination('Invalid limit');
+    }
+    limit = Number(params.limit);
+  }
+
+  return {
+    limit,
+    continuationToken: hasCursor
+      ? decodeImageCursor(params.cursor)
+      : undefined,
+  };
 }
 
 function createDeadline(timeoutMs = R2_REQUEST_TIMEOUT_MS) {
@@ -258,6 +354,95 @@ async function listAllObjects(prefix) {
   } while (continuationToken);
 
   return { objects, truncated };
+}
+
+async function listImagePage(limit, initialContinuationToken) {
+  const items = [];
+  const seenContinuationTokens = new Set();
+  const deadlineAt = Date.now() + IMAGE_LIST_TOTAL_TIMEOUT_MS;
+  let continuationToken = initialContinuationToken;
+  let pageCount = 0;
+
+  if (continuationToken) {
+    seenContinuationTokens.add(continuationToken);
+  }
+
+  while (items.length < limit && pageCount < MAX_IMAGE_PAGE_FETCHES) {
+    pageCount += 1;
+    const remaining = limit - items.length;
+    const remainingTime = deadlineAt - Date.now();
+    if (remainingTime <= 0) {
+      throw new ServiceError(
+        'R2 image listing timed out',
+        504,
+        'R2_TIMEOUT'
+      );
+    }
+    const response = await sendR2(new ListObjectsV2Command({
+      Bucket: BUCKET_NAME,
+      Prefix: IMAGE_PREFIX,
+      Delimiter: '/',
+      MaxKeys: remaining,
+      ...(continuationToken
+        ? { ContinuationToken: continuationToken }
+        : {}),
+    }), Math.min(R2_REQUEST_TIMEOUT_MS, remainingTime));
+    const originalKeys = Array.isArray(response.Contents)
+      ? response.Contents
+        .map((item) => item?.Key)
+        .filter(isOriginalImageKey)
+      : [];
+
+    if (originalKeys.length > remaining) {
+      throw new ServiceError(
+        'R2 returned more objects than requested',
+        502,
+        'INVALID_R2_PAGINATION'
+      );
+    }
+
+    items.push(...originalKeys.map((key) => ({
+      key,
+      original: getPublicUrl(key),
+      thumbnail: getPublicUrl(getPreviewKey(key)),
+    })));
+
+    if (!response.IsTruncated) {
+      return {
+        items,
+        nextCursor: null,
+        truncated: false,
+      };
+    }
+
+    const nextContinuationToken = response.NextContinuationToken;
+    if (
+      typeof nextContinuationToken !== 'string'
+      || nextContinuationToken.length === 0
+      || nextContinuationToken.length > MAX_R2_CONTINUATION_TOKEN_LENGTH
+    ) {
+      throw new ServiceError(
+        'R2 returned a truncated listing without a valid continuation token',
+        502,
+        'INVALID_R2_PAGINATION'
+      );
+    }
+    if (seenContinuationTokens.has(nextContinuationToken)) {
+      throw new ServiceError(
+        'R2 returned a repeated continuation token',
+        502,
+        'INVALID_R2_PAGINATION'
+      );
+    }
+    seenContinuationTokens.add(nextContinuationToken);
+    continuationToken = nextContinuationToken;
+  }
+
+  return {
+    items,
+    nextCursor: encodeImageCursor(continuationToken),
+    truncated: true,
+  };
 }
 
 function buildImageList(objects) {
@@ -431,7 +616,29 @@ function sendRouteError(res, error, fallbackMessage) {
 app.use(express.static('public'));
 
 app.get('/images', async (req, res) => {
+  let pagination;
   try {
+    pagination = parseImagePagination(req.query);
+  } catch (error) {
+    setNoStore(res);
+    return res.status(400).send(error.message);
+  }
+
+  try {
+    if (pagination) {
+      const page = await listImagePage(
+        pagination.limit,
+        pagination.continuationToken
+      );
+      setPublicCacheHeaders(
+        res,
+        IMAGE_LIST_BROWSER_TTL,
+        IMAGE_LIST_CDN_TTL,
+        IMAGE_LIST_STALE_TTL
+      );
+      return res.json(page);
+    }
+
     const listing = await listAllObjects(IMAGE_PREFIX);
     const imageList = buildImageList(listing.objects);
     if (listing.truncated || imageList.truncated) {
@@ -500,6 +707,8 @@ module.exports = app;
 module.exports._test = {
   EXIF_RANGE_BYTES,
   buildImageList,
+  decodeImageCursor,
+  encodeImageCursor,
   getExifData,
   getPreviewKey,
   isExifSupportedKey,
@@ -507,6 +716,8 @@ module.exports._test = {
   isPreviewImageKey,
   isValidExifKey,
   listAllObjects,
+  listImagePage,
   normalizeImageDir,
+  parseImagePagination,
   parseExifData,
 };

@@ -21,14 +21,17 @@ Gallery-Portfolio
 
 ## 功能特性
 
-- 瀑布流布局展示照片
+- 保持源码阅读顺序的精确瀑布流布局，缩放和横竖屏切换时保留当前浏览位置
 - 支持 Cloudflare R2 或其他兼容 AWS S3 存储
-- 响应式设计，根据屏幕宽度自适应列数
+- 响应式设计，根据屏幕宽度自适应 1 至 6 列，并兼容移动端安全区
 - 自动复用 `preview` 目录中的预览图，缺失时回退原图
-- 图片按批次、有限并发加载，划到底自动加载下一页
-- 点击图片查看原图，以及光圈 / 快门 / ISO 等 EXIF 信息
-- 支持日夜间模式、键盘操作和减少动态效果
+- 图片目录采用游标分页，媒体按批次和有限并发加载，划到底渐进读取下一页
+- 根据 Save-Data 和网络质量自动调整批量、并发、预取和自动加载策略
+- 连续 Viewer 支持上一张 / 下一张、键盘方向键、触摸滑动、URL 深链接和浏览器历史
+- 拍摄信息按需加载，原图失败时保留可用预览图
+- 支持日夜间模式、完整焦点循环和减少动态效果
 - 图片清单与 EXIF 响应支持 Vercel CDN 缓存
+- 提供可选 gallery manifest，用于稳定比例、响应式图片和策展信息
 - 支持 [本地运行](#本地运行) ，也支持 [部署到 Vercel](#部署到-vercel)
 
 ## 本地运行
@@ -94,6 +97,9 @@ node server.js
 
 ```
 Gallery-Portfolio/
+├── docs/
+│ ├── gallery-manifest.example.json
+│ └── gallery-manifest.md
 ├── server.js
 ├── public/
 │ ├── favicon.svg
@@ -102,9 +108,14 @@ Gallery-Portfolio/
 │ ├── gallery.css
 │ ├── layout.js
 │ ├── gallery.js
+│ ├── gallery-data.js
+│ ├── gallery-viewer.js
+│ └── masonry-layout.js
 ├── test/
 │ ├── fixture-server.mjs
+│ ├── browser-ux.test.mjs
 │ └── server-performance.test.js
+├── .github/workflows/ci.yml
 ├── .env.example
 ├── package-lock.json
 ├── vercel.json
@@ -113,7 +124,7 @@ Gallery-Portfolio/
 
 ### `server.js`
 
-`server.js` 是项目的后端服务器代码，负责分页读取图片清单、匹配已有预览图，以及按需读取 EXIF 信息。公开访问不会生成缩略图或向 R2 写入对象。
+`server.js` 是项目的后端服务器代码，负责通过不透明游标分页读取图片清单、匹配已有预览图，以及按需读取 EXIF 信息。公开访问不会生成缩略图或向 R2 写入对象。无查询参数的旧 `/images` 数组响应仍然保留，已有调用方无需同时迁移。
 
 - 依赖库：
   - `express`：用于搭建 Web 服务器
@@ -128,7 +139,11 @@ Gallery-Portfolio/
 - `index.html`：网页的主要结构，包含标题、加载按钮、相册展示区以及模态窗口等页面结构，以及引用的 CSS、JS 文件。
 - `styles.css`：全局样式文件，定义了页面的基本样式。
 - `gallery.css`：瀑布流布局样式文件，定义了图片展示和动画效果。
-- `layout.js`、`gallery.js`：前端 JavaScript 文件，分别处理主题状态，以及图片加载、瀑布流重排和大图交互。
+- `layout.js`：处理主题状态和页脚年份。
+- `gallery.js`：协调目录分页、媒体批次、网络策略和页面状态。
+- `gallery-data.js`：负责数据规范化、超时、图片候选和网络能力检测。
+- `masonry-layout.js`：负责保持 DOM 顺序的瀑布流定位与视口锚点恢复。
+- `gallery-viewer.js`：负责连续 Viewer、URL 历史、键盘、触摸、焦点和 EXIF。
 
 ### 环境变量
 
@@ -159,9 +174,17 @@ gallery/preview/photo-01.jpg
 
 预览图不存在时会直接使用原图，因此不会阻塞页面，但传输字节可能更大。建议在上传流程中预先生成预览图，而不是在用户请求期间生成。
 
+## 可选作品清单
+
+默认 `/images` 接口只需要当前 R2 目录，不影响现有部署。需要进一步控制作品顺序、稳定图片比例、提供多尺寸资源，以及展示标题、系列、年份、说明和真实替代文本时，可以启用静态 gallery manifest。
+
+格式、示例和隐私注意事项见 [`docs/gallery-manifest.md`](./docs/gallery-manifest.md)。未在页面中声明 manifest 时，前端会继续读取 `/images`，因此可以逐步迁移。
+
 ## 大图库保护
 
-为了让 `/images` 响应保持在 Vercel CDN 可缓存的范围内，单次最多返回 5,000 张照片且 JSON 不超过 8 MiB。超过限制时页面会展示当前可用的前一部分照片并给出提示，不会让整个画廊失败。需要展示更大规模的图库时，建议改用预生成清单或游标分页接口。
+前端默认请求 `/images?limit=40`，仅在用户接近当前目录末尾时携带 `nextCursor` 继续读取。服务端分页参数限制在每页 1 至 100 条，并对单次 R2 补页次数、总耗时和 cursor 大小设有上限。无参数的旧接口仍保留 5,000 张和 8 MiB 保护，超出时返回当前可用部分并明确标记。
+
+分页模式假设预览图遵循 `${R2_IMAGE_DIR}/preview/同名文件` 约定，因此可以跳过全目录预览扫描。预览不存在时，浏览器会自动回退原图。
 
 ## 测试
 
@@ -169,7 +192,22 @@ gallery/preview/photo-01.jpg
 npm test
 ```
 
-测试覆盖图片清单分页、空目录、R2 超时、EXIF 范围读取和缓存响应。
+服务端测试覆盖图片清单分页、非法 cursor、特殊字符路径、空目录、R2 超时、EXIF 范围读取和缓存响应。
+
+首次运行浏览器契约前安装 Chromium：
+
+```sh
+npx playwright install chromium
+npm run test:browser
+```
+
+浏览器测试覆盖 320 / 375 / 768 / 1280 像素视口、源码顺序、弱网布局稳定性、Save-Data、Viewer 历史与焦点、跨目录页深链接、触摸滑动和旋转锚点。一次执行全部检查：
+
+```sh
+npm run test:all
+```
+
+GitHub Actions 会在 push 和 pull request 时自动执行同一组服务端与浏览器契约。
 
 不连接 R2 也可以启动本地视觉测试数据：
 

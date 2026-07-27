@@ -30,10 +30,9 @@
         const themeToggle = document.getElementById('theme-toggle');
         if (themeToggle) {
             const isDark = theme === 'dark';
-            const actionLabel = isDark ? '切换到浅色模式' : '切换到深色模式';
             themeToggle.setAttribute('aria-pressed', String(isDark));
-            themeToggle.setAttribute('aria-label', actionLabel);
-            themeToggle.title = actionLabel;
+            themeToggle.setAttribute('aria-label', '深色模式');
+            themeToggle.title = isDark ? '关闭深色模式' : '开启深色模式';
 
             const moonIcon = themeToggle.querySelector('.theme-icon--moon');
             const sunIcon = themeToggle.querySelector('.theme-icon--sun');
@@ -45,7 +44,7 @@
 
         const themeColor = document.querySelector('meta[name="theme-color"]');
         if (themeColor) {
-            themeColor.content = theme === 'dark' ? '#101514' : '#064e49';
+            themeColor.content = theme === 'dark' ? '#101514' : '#f4f5f2';
         }
 
         if (shouldPersist) {

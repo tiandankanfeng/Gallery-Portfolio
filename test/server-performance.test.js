@@ -175,6 +175,182 @@ test('GET /images returns a stable empty list for an empty bucket', async () => 
   assert.equal(sentCommands.length, 1);
 });
 
+test('GET /images supports opaque cursor pagination with bounded direct listings', async () => {
+  sentCommands.length = 0;
+  let page = 0;
+  sendImplementation = async (command) => {
+    assert.ok(command instanceof ListObjectsV2Command);
+    page += 1;
+
+    if (page === 1) {
+      assert.deepEqual(command.input, {
+        Bucket: 'test-bucket',
+        Prefix: 'gallery/',
+        Delimiter: '/',
+        MaxKeys: 2,
+      });
+      return {
+        Contents: [{ Key: 'gallery/readme.txt' }],
+        IsTruncated: true,
+        NextContinuationToken: 'after-readme',
+      };
+    }
+
+    if (page === 2) {
+      assert.equal(command.input.MaxKeys, 2);
+      assert.equal(command.input.ContinuationToken, 'after-readme');
+      return {
+        Contents: [{ Key: 'gallery/a.jpg' }],
+        IsTruncated: true,
+        NextContinuationToken: 'after-a',
+      };
+    }
+
+    assert.equal(command.input.MaxKeys, 1);
+    assert.equal(command.input.ContinuationToken, 'after-a');
+    return {
+      Contents: [{ Key: 'gallery/b.png' }],
+      IsTruncated: true,
+      NextContinuationToken: 'after-b',
+    };
+  };
+
+  const firstResponse = createResponse();
+  await routes.get('/images')({
+    query: { limit: '2' },
+  }, firstResponse);
+
+  assert.equal(firstResponse.statusCode, 200);
+  assert.deepEqual(firstResponse.body.items, [
+    {
+      key: 'gallery/a.jpg',
+      original: 'https://images.example.com/gallery/a.jpg',
+      thumbnail: 'https://images.example.com/gallery/preview/a.jpg',
+    },
+    {
+      key: 'gallery/b.png',
+      original: 'https://images.example.com/gallery/b.png',
+      thumbnail: 'https://images.example.com/gallery/preview/b.png',
+    },
+  ]);
+  assert.equal(firstResponse.body.truncated, true);
+  assert.match(firstResponse.body.nextCursor, /^[A-Za-z0-9_-]+$/);
+  assert.equal(firstResponse.body.nextCursor.includes('after-b'), false);
+  assert.equal(sentCommands.length, 3);
+
+  sentCommands.length = 0;
+  sendImplementation = async (command) => {
+    assert.ok(command instanceof ListObjectsV2Command);
+    assert.equal(command.input.Delimiter, '/');
+    assert.equal(command.input.MaxKeys, 2);
+    assert.equal(command.input.ContinuationToken, 'after-b');
+    return {
+      Contents: [{ Key: 'gallery/c.gif' }],
+      IsTruncated: false,
+    };
+  };
+
+  const secondResponse = createResponse();
+  await routes.get('/images')({
+    query: {
+      limit: '2',
+      cursor: firstResponse.body.nextCursor,
+    },
+  }, secondResponse);
+
+  assert.deepEqual(secondResponse.body, {
+    items: [{
+      key: 'gallery/c.gif',
+      original: 'https://images.example.com/gallery/c.gif',
+      thumbnail: 'https://images.example.com/gallery/preview/c.gif',
+    }],
+    nextCursor: null,
+    truncated: false,
+  });
+  assert.equal(sentCommands.length, 1);
+});
+
+test('GET /images rejects invalid pagination limits before requesting R2', async () => {
+  const invalidLimits = ['0', '101', '1.5', ' 1', '', ['10'], 10];
+
+  for (const limit of invalidLimits) {
+    sentCommands.length = 0;
+    const res = createResponse();
+
+    await routes.get('/images')({
+      query: { limit },
+    }, res);
+
+    assert.equal(res.statusCode, 400);
+    assert.equal(res.body, 'Invalid limit');
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(sentCommands.length, 0);
+  }
+});
+
+test('GET /images rejects malformed or incompatible cursors before requesting R2', async () => {
+  const invalidCursors = [
+    'not+a-base64url-cursor',
+    Buffer.from('not-json').toString('base64url'),
+    Buffer.from(JSON.stringify({
+      v: 2,
+      prefix: 'gallery/',
+      token: 'next-page',
+    })).toString('base64url'),
+    Buffer.from(JSON.stringify({
+      v: 1,
+      prefix: 'other-gallery/',
+      token: 'next-page',
+    })).toString('base64url'),
+    ['cursor'],
+  ];
+
+  for (const cursor of invalidCursors) {
+    sentCommands.length = 0;
+    const res = createResponse();
+
+    await routes.get('/images')({
+      query: {
+        limit: '40',
+        cursor,
+      },
+    }, res);
+
+    assert.equal(res.statusCode, 400);
+    assert.equal(res.body, 'Invalid cursor');
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(sentCommands.length, 0);
+  }
+});
+
+test('GET /images pagination encodes every object-key path segment', async () => {
+  sentCommands.length = 0;
+  sendImplementation = async (command) => {
+    assert.ok(command instanceof ListObjectsV2Command);
+    assert.equal(command.input.MaxKeys, 100);
+    return {
+      Contents: [{ Key: 'gallery/夏 日 #1?.jpg' }],
+      IsTruncated: false,
+    };
+  };
+
+  const res = createResponse();
+  await routes.get('/images')({
+    query: { limit: '100' },
+  }, res);
+
+  assert.deepEqual(res.body, {
+    items: [{
+      key: 'gallery/夏 日 #1?.jpg',
+      original: 'https://images.example.com/gallery/%E5%A4%8F%20%E6%97%A5%20%231%3F.jpg',
+      thumbnail: 'https://images.example.com/gallery/preview/%E5%A4%8F%20%E6%97%A5%20%231%3F.jpg',
+    }],
+    nextCursor: null,
+    truncated: false,
+  });
+  assert.equal(sentCommands.length, 1);
+});
+
 test('GET /images maps an R2 timeout to a non-cacheable 504 response', async () => {
   sentCommands.length = 0;
   sendImplementation = async () => {

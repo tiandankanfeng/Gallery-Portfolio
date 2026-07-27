@@ -1,15 +1,17 @@
 {
   "name": "gallery-portfolio",
   "version": "1.0.0",
-  "description": "",
+  "description": "Responsive photography portfolio backed by Cloudflare R2",
   "main": "server.js",
   "scripts": {
     "test": "node --test test/server-*.test.js",
+    "test:browser": "node --test test/browser-ux.test.mjs",
+    "test:all": "npm test && npm run test:browser",
     "start": "node server.js"
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "MIT",
   "engines": {
     "node": "24.x"
   },
@@ -18,5 +20,8 @@
     "dotenv": "^16.4.5",
     "exif-parser": "^0.1.12",
     "express": "^4.19.2"
+  },
+  "devDependencies": {
+    "playwright": "^1.62.0"
   }
 }

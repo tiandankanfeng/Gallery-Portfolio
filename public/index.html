@@ -6,7 +6,7 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#064e49" />
+    <meta name="theme-color" content="#f4f5f2" />
     <meta
       name="description"
       content="一个专注于照片本身的安静画廊。"
@@ -16,9 +16,9 @@
     <link rel="stylesheet" href="gallery.css" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <script src="layout.js"></script>
-    <script src="gallery.js" defer></script>
+    <script src="gallery.js" type="module"></script>
   </head>
-  <body>
+  <body data-gallery-state="loading">
     <a class="skip-link" href="#gallery">跳至照片画廊</a>
 
     <header class="site-header">
@@ -46,9 +46,9 @@
           id="theme-toggle"
           class="icon-button"
           type="button"
-          aria-label="切换到深色模式"
+          aria-label="深色模式"
           aria-pressed="false"
-          title="切换到深色模式"
+          title="开启深色模式"
         >
           <svg
             class="theme-icon theme-icon--moon"
@@ -148,25 +148,84 @@
     <dialog
       id="myModal"
       class="modal"
-      aria-labelledby="modal-title"
-      aria-describedby="exif-info"
+      aria-labelledby="modal-photo-title"
+      aria-describedby="modal-caption modal-load-status"
     >
       <div class="modal-dialog">
-        <h2 id="modal-title" class="visually-hidden">照片预览</h2>
-        <button class="close" type="button" aria-label="关闭照片预览">
-          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-            <path
-              fill="none"
-              stroke="currentColor"
-              stroke-linecap="round"
-              stroke-width="1.8"
-              d="m5 5 14 14M19 5 5 19"
-            />
-          </svg>
-        </button>
+        <div class="modal-toolbar">
+          <p id="modal-counter" class="modal-counter" aria-live="polite">
+            01 / 01
+          </p>
+          <button class="close" type="button" aria-label="关闭照片预览">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path
+                fill="none"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-width="1.8"
+                d="m5 5 14 14M19 5 5 19"
+              />
+            </svg>
+          </button>
+        </div>
         <figure class="modal-figure">
-          <img class="modal-content" id="img01" alt="" />
-          <figcaption id="exif-info" aria-live="polite"></figcaption>
+          <div class="modal-stage">
+            <button
+              id="modal-previous"
+              class="modal-nav modal-nav--previous"
+              type="button"
+              aria-label="查看上一张照片"
+              aria-controls="img01"
+              disabled
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  stroke-width="1.8"
+                  d="m15 5-7 7 7 7"
+                />
+              </svg>
+            </button>
+            <img class="modal-content" id="img01" alt="" />
+            <button
+              id="modal-next"
+              class="modal-nav modal-nav--next"
+              type="button"
+              aria-label="查看下一张照片"
+              aria-controls="img01"
+              disabled
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  stroke-width="1.8"
+                  d="m9 5 7 7-7 7"
+                />
+              </svg>
+            </button>
+          </div>
+          <figcaption class="modal-caption">
+            <div class="modal-copy">
+              <h2 id="modal-photo-title" class="modal-photo-title">照片</h2>
+              <p id="modal-caption" class="modal-description" hidden></p>
+              <p
+                id="modal-load-status"
+                class="modal-load-status"
+                role="status"
+                aria-live="polite"
+              ></p>
+            </div>
+            <details class="modal-details">
+              <summary>拍摄信息</summary>
+              <p id="exif-info" aria-live="polite"></p>
+            </details>
+          </figcaption>
         </figure>
       </div>
     </dialog>

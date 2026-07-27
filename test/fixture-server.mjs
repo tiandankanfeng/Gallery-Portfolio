@@ -1,4 +1,4 @@
-import { createReadStream } from 'node:fs';
+import { createReadStream, readFileSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, join, normalize } from 'node:path';
@@ -7,6 +7,12 @@ import { fileURLToPath } from 'node:url';
 const projectRoot = fileURLToPath(new URL('../', import.meta.url));
 const publicRoot = join(projectRoot, 'public');
 const port = Number.parseInt(process.env.FIXTURE_PORT || '4173', 10);
+const vercelConfig = JSON.parse(
+  readFileSync(join(projectRoot, 'vercel.json'), 'utf8')
+);
+const documentSecurityHeaders = vercelConfig.routes.find(
+  (route) => route.continue === true && route.headers
+)?.headers || {};
 
 const contentTypes = {
   '.css': 'text/css; charset=utf-8',
@@ -80,6 +86,7 @@ async function serveStatic(pathname, response) {
     response.writeHead(200, {
       'Cache-Control': 'no-store',
       'Content-Type': contentTypes[extname(absolutePath)] || 'application/octet-stream',
+      ...(extname(absolutePath) === '.html' ? documentSecurityHeaders : {}),
     });
     createReadStream(absolutePath).pipe(response);
   } catch {
@@ -106,7 +113,9 @@ const server = createServer(async (request, response) => {
     }
 
     if (scenario === 'empty') {
-      sendJson(response, 200, []);
+      sendJson(response, 200, url.searchParams.has('limit')
+        ? { items: [], nextCursor: null, truncated: false }
+        : []);
       return;
     }
 
@@ -117,6 +126,36 @@ const server = createServer(async (request, response) => {
         thumbnail: `http://127.0.0.1:${port}/fixture/missing/3.svg`,
       };
     }
+    if (url.searchParams.has('limit')) {
+      const requestedLimit = Number.parseInt(url.searchParams.get('limit'), 10);
+      const cursor = url.searchParams.get('cursor');
+      const offset = cursor
+        ? Number.parseInt(cursor.replace(/^fixture-/, ''), 10)
+        : 0;
+      if (
+        !Number.isFinite(requestedLimit)
+        || requestedLimit < 1
+        || !Number.isFinite(offset)
+        || offset < 0
+      ) {
+        sendJson(response, 400, { error: 'Invalid fixture pagination' });
+        return;
+      }
+
+      const pageSize = Math.min(requestedLimit, 20);
+      const pageItems = records.slice(offset, offset + pageSize);
+      const nextOffset = offset + pageItems.length;
+      const nextCursor = nextOffset < records.length
+        ? `fixture-${nextOffset}`
+        : null;
+      sendJson(response, 200, {
+        items: pageItems,
+        nextCursor,
+        truncated: Boolean(nextCursor),
+      });
+      return;
+    }
+
     sendJson(response, 200, records);
     return;
   }

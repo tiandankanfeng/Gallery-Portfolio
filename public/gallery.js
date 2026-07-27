@@ -1,7 +1,19 @@
+import {
+    getConnectionProfile,
+    getGalleryItemId,
+    getGalleryItemLabel,
+    getItemSrcset,
+    fetchJsonResponse,
+    loadImageSource,
+    normalizeGalleryItem,
+} from './gallery-data.js';
+import { GalleryViewer } from './gallery-viewer.js';
+import { MasonryLayout } from './masonry-layout.js';
+
 document.addEventListener('DOMContentLoaded', () => {
-    const MAX_THUMBNAIL_CONCURRENCY = 5;
     const SCROLL_THRESHOLD = 100;
-    const SENTINEL_ROOT_MARGIN = 600;
+    const CATALOG_PAGE_LIMIT = 40;
+    const MAX_DEEP_LINK_PAGE_LOOKUPS = 5;
 
     const galleryElement = document.getElementById('gallery');
     const loadingElement = document.getElementById('loading');
@@ -15,8 +27,31 @@ document.addEventListener('DOMContentLoaded', () => {
     const modalImage = document.getElementById('img01');
     const exifInfo = document.getElementById('exif-info');
     const closeButton = modal?.querySelector('.close');
+    const previousButton = document.getElementById('modal-previous');
+    const nextButton = document.getElementById('modal-next');
+    const modalCounter = document.getElementById('modal-counter');
+    const modalTitle = document.getElementById('modal-photo-title');
+    const modalCaption = document.getElementById('modal-caption');
+    const modalLoadStatus = document.getElementById('modal-load-status');
+    const modalStage = modal?.querySelector('.modal-stage');
 
-    if (!galleryElement || !loadingElement || !loadMoreButton || !modal || !modalImage || !exifInfo) {
+    const requiredNodes = [
+        galleryElement,
+        loadingElement,
+        loadMoreButton,
+        modal,
+        modalImage,
+        exifInfo,
+        closeButton,
+        previousButton,
+        nextButton,
+        modalCounter,
+        modalTitle,
+        modalCaption,
+        modalLoadStatus,
+        modalStage,
+    ];
+    if (requiredNodes.some((node) => !node)) {
         console.error('Gallery initialization failed: required DOM nodes are missing.');
         return;
     }
@@ -24,18 +59,22 @@ document.addEventListener('DOMContentLoaded', () => {
     const loadingText = loadingElement.querySelector(
         '.loading-text, span:not(.loading-spinner)'
     );
+    const masonry = new MasonryLayout(galleryElement);
 
     let imageUrls = [];
     let imageRecords = [];
-    let columnElements = [];
-    let columnScores = [];
-    let columnCount = 0;
-    let imagesPerLoad = 10;
+    let columnCount = 1;
+    let imagesPerLoad = 8;
     let currentIndex = 0;
     let successfulImages = 0;
     let failedImages = 0;
     let invalidImages = 0;
     let catalogTruncated = false;
+    let catalogLoadError = false;
+    let catalogNextCursor = null;
+    let catalogUsesPagination = false;
+    let catalogFetchPromise = null;
+    let catalogController = null;
     let isLoading = false;
     let viewState = 'loading';
     let dataRequestId = 0;
@@ -47,16 +86,38 @@ document.addEventListener('DOMContentLoaded', () => {
     let accumulatedScroll = 0;
     let headerHidden = false;
     let sentinelObserver = null;
-    let modalRequestId = 0;
-    let currentExifController = null;
-    let currentModalPreloader = null;
-    let modalActive = false;
-    let focusBeforeModal = null;
-    let modalOriginalStatus = '';
-    let modalExifStatus = '';
-    let fallbackHiddenSiblings = [];
+    let autoLoadSuspended = false;
+    let connectionProfile = getConnectionProfile();
 
-    galleryElement.style.removeProperty('margin-top');
+    const viewer = new GalleryViewer({
+        dialog: modal,
+        image: modalImage,
+        closeButton,
+        previousButton,
+        nextButton,
+        counter: modalCounter,
+        title: modalTitle,
+        caption: modalCaption,
+        loadStatus: modalLoadStatus,
+        exifInfo,
+        stage: modalStage,
+        getPreviewSource(index) {
+            const record = imageRecords[index];
+            return record?.image?.currentSrc
+                || record?.image?.src
+                || imageUrls[index]?.thumbnail
+                || '';
+        },
+        shouldPrefetch() {
+            return !connectionProfile.saveData && !connectionProfile.slow;
+        },
+        hasMoreItems() {
+            return Boolean(catalogNextCursor);
+        },
+        requestMoreItems() {
+            return loadMoreCatalogForViewer();
+        },
+    });
 
     function getLayout(width) {
         if (width < 420) return { columns: 1, batchSize: 8 };
@@ -67,74 +128,14 @@ document.addEventListener('DOMContentLoaded', () => {
         return { columns: 6, batchSize: 25 };
     }
 
-    function getEstimatedHeight(record) {
-        const { naturalWidth, naturalHeight } = record.image;
-        if (naturalWidth > 0 && naturalHeight > 0) {
-            return naturalHeight / naturalWidth;
-        }
-        if (record.item.width > 0 && record.item.height > 0) {
-            return record.item.height / record.item.width;
-        }
-        return 1;
-    }
-
-    function getShortestColumnIndex() {
-        let shortestIndex = 0;
-        for (let index = 1; index < columnScores.length; index += 1) {
-            if (columnScores[index] < columnScores[shortestIndex]) {
-                shortestIndex = index;
-            }
-        }
-        return shortestIndex;
-    }
-
-    function placeRecord(record) {
-        if (!record.wrapper || record.status === 'failed' || columnElements.length === 0) {
-            return;
-        }
-
-        const targetIndex = getShortestColumnIndex();
-        const score = getEstimatedHeight(record);
-        columnElements[targetIndex].appendChild(record.wrapper);
-        columnScores[targetIndex] += score;
-        record.columnIndex = targetIndex;
-        record.score = score;
-    }
-
-    function rebuildColumns(nextColumnCount) {
-        const focusedRecord = imageRecords.find(
-            (record) => record?.wrapper === document.activeElement
-        );
-        columnCount = nextColumnCount;
-        columnElements = [];
-        columnScores = Array(columnCount).fill(0);
-
-        const fragment = document.createDocumentFragment();
-        for (let index = 0; index < columnCount; index += 1) {
-            const column = document.createElement('div');
-            column.className = 'column';
-            columnElements.push(column);
-            fragment.appendChild(column);
-        }
-
-        galleryElement.replaceChildren(fragment);
-
-        imageRecords
-            .filter((record) => record && record.status !== 'failed')
-            .sort((a, b) => a.index - b.index)
-            .forEach(placeRecord);
-
-        if (focusedRecord?.wrapper?.isConnected) {
-            focusedRecord.wrapper.focus({ preventScroll: true });
-        }
-    }
-
-    function updateColumns(force = false) {
+    function updateLayout({ force = false, preserveAnchor = false } = {}) {
         const layout = getLayout(window.innerWidth);
-        imagesPerLoad = layout.batchSize;
-
-        if (force || layout.columns !== columnCount || columnElements.length === 0) {
-            rebuildColumns(layout.columns);
+        imagesPerLoad = Math.min(layout.batchSize, connectionProfile.batchCap);
+        const columnsChanged = layout.columns !== columnCount;
+        columnCount = layout.columns;
+        masonry.setColumnCount(columnCount);
+        if (force || columnsChanged || imageRecords.length > 0) {
+            masonry.layoutNow({ preserveAnchor });
         }
     }
 
@@ -148,15 +149,13 @@ document.addEventListener('DOMContentLoaded', () => {
         viewState = state;
         document.body.dataset.galleryState = state;
         galleryElement.dataset.state = state;
-        galleryElement.setAttribute('aria-busy', String(state === 'loading' || isLoading));
+
+        const busy = state === 'loading' || state === 'media-loading' || isLoading;
+        galleryElement.setAttribute('aria-busy', String(busy));
 
         const showLoading = state === 'loading';
         loadingElement.classList.toggle('hidden', !showLoading);
         loadingElement.hidden = !showLoading;
-
-        if (state === 'success' || state === 'partial') {
-            galleryElement.style.opacity = '1';
-        }
 
         const showStatus = state === 'empty' || state === 'partial' || state === 'fatal';
         if (statusElement) {
@@ -175,12 +174,26 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function updateLoadMoreButton() {
-        const hasMore = currentIndex < imageUrls.length;
+        const hasCatalog = imageUrls.length > 0 || Boolean(catalogNextCursor);
+        const hasMore = currentIndex < imageUrls.length || Boolean(catalogNextCursor);
         loadMoreButton.classList.toggle('loading', isLoading);
+        loadMoreButton.hidden = !hasCatalog;
         loadMoreButton.disabled = isLoading || !hasMore;
-        loadMoreButton.hidden = !hasMore;
-        loadMoreButton.textContent = isLoading ? '加载中…' : '加载更多';
-        galleryElement.setAttribute('aria-busy', String(viewState === 'loading' || isLoading));
+
+        if (isLoading) {
+            loadMoreButton.textContent = '加载中…';
+        } else if (hasMore) {
+            loadMoreButton.textContent = imageUrls.length > 0
+                ? '加载更多'
+                : '继续读取目录';
+        } else {
+            loadMoreButton.textContent = `已显示全部 ${successfulImages} 张`;
+        }
+
+        galleryElement.setAttribute(
+            'aria-busy',
+            String(viewState === 'loading' || viewState === 'media-loading' || isLoading)
+        );
     }
 
     function getPartialMessage() {
@@ -192,11 +205,201 @@ document.addEventListener('DOMContentLoaded', () => {
         if (catalogTruncated) {
             messages.push(`照片数量较多，已读取前 ${imageUrls.length} 张。`);
         }
+        if (catalogLoadError) {
+            messages.push('后续照片暂时无法读取，请重试。');
+        }
+        if (catalogNextCursor && currentIndex >= imageUrls.length) {
+            messages.push(
+                imageUrls.length === 0
+                    ? '暂未找到可展示照片，目录仍可继续读取。'
+                    : '目录中还有待检查项目，可继续读取。'
+            );
+        }
         return messages.join(' ');
     }
 
+    function appendCatalogItems(rawItems) {
+        if (!Array.isArray(rawItems)) {
+            throw new TypeError('Gallery catalog must return an array of items');
+        }
+
+        const startIndex = imageUrls.length;
+        const normalizedItems = rawItems.map((item, index) => (
+            normalizeGalleryItem(item, startIndex + index)
+        ));
+        invalidImages += normalizedItems.filter((item) => item === null).length;
+
+        const knownItems = new Set(imageUrls.map((item, index) => (
+            item.key || item.original || getGalleryItemId(item, index)
+        )));
+        let addedItems = 0;
+        normalizedItems.filter(Boolean).forEach((item, index) => {
+            const signature = item.key
+                || item.original
+                || getGalleryItemId(item, startIndex + index);
+            if (knownItems.has(signature)) {
+                return;
+            }
+            knownItems.add(signature);
+            imageUrls.push(item);
+            addedItems += 1;
+        });
+
+        return addedItems;
+    }
+
+    function getCatalogPageUrl(cursor = '') {
+        const url = new URL('/images', window.location.origin);
+        url.searchParams.set('limit', String(CATALOG_PAGE_LIMIT));
+        if (cursor) {
+            url.searchParams.set('cursor', cursor);
+        }
+        return url;
+    }
+
+    async function fetchNextCatalogPage(generation) {
+        if (!catalogUsesPagination || !catalogNextCursor) {
+            return 0;
+        }
+        if (catalogFetchPromise) {
+            return catalogFetchPromise;
+        }
+
+        const requestedCursor = catalogNextCursor;
+        const controller = new AbortController();
+        catalogController = controller;
+        const request = (async () => {
+            const { data } = await fetchJsonResponse(
+                getCatalogPageUrl(requestedCursor),
+                { signal: controller.signal }
+            );
+            if (generation !== galleryGeneration) {
+                return 0;
+            }
+            if (!data || typeof data !== 'object' || Array.isArray(data)) {
+                throw new TypeError('Paginated gallery catalog is invalid');
+            }
+
+            const nextCursor = typeof data.nextCursor === 'string'
+                && data.nextCursor.length > 0
+                ? data.nextCursor
+                : null;
+            if (nextCursor === requestedCursor) {
+                throw new TypeError('Gallery catalog returned a repeated cursor');
+            }
+
+            const addedItems = appendCatalogItems(data.items);
+            catalogNextCursor = nextCursor;
+            catalogLoadError = false;
+            if (data.truncated === true && !nextCursor) {
+                catalogTruncated = true;
+            }
+            viewer.setItems(imageUrls);
+            updateLoadMoreButton();
+            return addedItems;
+        })();
+
+        catalogFetchPromise = request;
+        try {
+            return await request;
+        } finally {
+            if (catalogFetchPromise === request) {
+                catalogFetchPromise = null;
+            }
+            if (catalogController === controller) {
+                catalogController = null;
+            }
+        }
+    }
+
+    async function ensureCatalogItems(generation) {
+        let lookups = 0;
+        while (
+            generation === galleryGeneration
+            && currentIndex >= imageUrls.length
+            && catalogNextCursor
+            && lookups < MAX_DEEP_LINK_PAGE_LOOKUPS
+        ) {
+            lookups += 1;
+            await fetchNextCatalogPage(generation);
+        }
+    }
+
+    async function loadMoreCatalogForViewer() {
+        const generation = galleryGeneration;
+        const startingCount = imageUrls.length;
+        let lookups = 0;
+
+        try {
+            while (
+                generation === galleryGeneration
+                && imageUrls.length === startingCount
+                && catalogNextCursor
+                && lookups < MAX_DEEP_LINK_PAGE_LOOKUPS
+            ) {
+                lookups += 1;
+                await fetchNextCatalogPage(generation);
+            }
+        } catch (error) {
+            if (error.name === 'AbortError' || generation !== galleryGeneration) {
+                return 0;
+            }
+            console.error('Error loading more viewer items:', error);
+            catalogLoadError = true;
+            updateLoadMoreButton();
+            if (successfulImages > 0) {
+                setViewState('partial', getPartialMessage());
+            }
+            throw error;
+        }
+
+        const addedItems = Math.max(0, imageUrls.length - startingCount);
+        if (addedItems > 0 && successfulImages > 0) {
+            if (failedImages + invalidImages > 0 || catalogTruncated) {
+                setViewState('partial', getPartialMessage());
+            } else {
+                setViewState('success');
+            }
+        }
+        return addedItems;
+    }
+
+    async function resolveDeepLink(generation) {
+        const requestedId = new URL(window.location.href).searchParams.get('photo');
+        if (!requestedId || viewer.openFromLocation()) {
+            return;
+        }
+
+        let lookups = 0;
+        try {
+            while (
+                generation === galleryGeneration
+                && catalogNextCursor
+                && lookups < MAX_DEEP_LINK_PAGE_LOOKUPS
+                && new URL(window.location.href).searchParams.get('photo')
+                    === requestedId
+            ) {
+                lookups += 1;
+                await fetchNextCatalogPage(generation);
+                if (viewer.openFromLocation()) {
+                    return;
+                }
+            }
+        } catch (error) {
+            if (error.name === 'AbortError' || generation !== galleryGeneration) {
+                return;
+            }
+            console.error('Error resolving gallery deep link:', error);
+            catalogLoadError = true;
+            updateLoadMoreButton();
+            if (successfulImages > 0) {
+                setViewState('partial', getPartialMessage());
+            }
+        }
+    }
+
     function revealFirstImage() {
-        if (viewState === 'loading') {
+        if (viewState === 'loading' || viewState === 'media-loading') {
             setViewState('success');
         }
     }
@@ -209,7 +412,11 @@ document.addEventListener('DOMContentLoaded', () => {
         isLoading = false;
         updateLoadMoreButton();
 
-        if (successfulImages === 0 && currentIndex >= imageUrls.length) {
+        if (
+            successfulImages === 0
+            && currentIndex >= imageUrls.length
+            && !catalogNextCursor
+        ) {
             if (failedImages + invalidImages > 0) {
                 setViewState('fatal', '照片未能加载，请检查图片地址后重试。');
             } else {
@@ -218,131 +425,130 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
-        if (failedImages + invalidImages > 0 || catalogTruncated) {
+        if (
+            failedImages + invalidImages > 0
+            || catalogTruncated
+            || catalogLoadError
+        ) {
             setViewState('partial', getPartialMessage());
         } else {
             setViewState('success');
         }
-
-        scheduleSentinelCheck();
     }
 
     function createImageRecord(item, index, generation) {
         const wrapper = document.createElement('button');
         const image = document.createElement('img');
+        const label = getGalleryItemLabel(item, index);
         const knownRatio = item.width > 0 && item.height > 0
             ? item.width / item.height
             : 1;
+        const controller = new AbortController();
         const record = {
             index,
             item,
             wrapper,
             image,
             status: 'loading',
-            cancel: null,
             columnIndex: -1,
-            score: 0,
+            controller,
+            generation,
         };
 
         wrapper.type = 'button';
         wrapper.className = 'gallery-item is-loading';
         wrapper.disabled = true;
         wrapper.style.aspectRatio = String(knownRatio);
-        wrapper.setAttribute('aria-label', `查看照片 ${index + 1}`);
+        wrapper.setAttribute('aria-label', `查看${label}`);
 
-        image.alt = `照片 ${index + 1}`;
+        image.alt = item.alt || label;
+        if (item.width > 0 && item.height > 0) {
+            image.width = item.width;
+            image.height = item.height;
+        }
         image.loading = 'eager';
         image.decoding = 'async';
-        image.fetchPriority = index < Math.max(columnCount, 4) ? 'high' : 'auto';
+        image.fetchPriority = index < (
+            connectionProfile.slow ? 2 : Math.max(columnCount, 4)
+        ) ? 'high' : 'auto';
+        const srcset = getItemSrcset(item);
+        if (srcset) {
+            image.srcset = srcset;
+        }
 
         wrapper.appendChild(image);
-        wrapper.addEventListener('click', () => openModal(item));
+        wrapper.addEventListener('click', () => viewer.open(index, wrapper));
 
         imageRecords[index] = record;
-        placeRecord(record);
+        masonry.add(record);
+        return record;
+    }
 
-        return new Promise((resolve) => {
-            const sources = [...new Set([
-                item.thumbnail || item.original,
-                item.original,
-            ].filter(Boolean))];
-            let sourceIndex = 0;
-            let settled = false;
+    async function loadImageRecord(record) {
+        const {
+            item,
+            image,
+            wrapper,
+            controller,
+            generation,
+        } = record;
+        const sources = [...new Set([
+            item.thumbnail || item.original,
+            item.original,
+        ].filter(Boolean))];
+        let lastError = null;
 
-            const cleanupAttempt = () => {
-                image.onload = null;
-                image.onerror = null;
-            };
-
-            const settle = (succeeded, error = null) => {
-                if (settled) return;
-                settled = true;
-                cleanupAttempt();
-                record.cancel = null;
-
+        for (let sourceIndex = 0; sourceIndex < sources.length; sourceIndex += 1) {
+            if (sourceIndex > 0) {
+                image.removeAttribute('srcset');
+            }
+            try {
+                await loadImageSource(image, sources[sourceIndex], {
+                    signal: controller.signal,
+                });
+                try {
+                    await image.decode();
+                } catch {
+                    // The load event already confirms the image is displayable.
+                }
                 if (generation !== galleryGeneration) {
-                    wrapper.remove();
-                    resolve();
                     return;
                 }
 
-                if (succeeded) {
-                    record.status = 'loaded';
-                    wrapper.classList.remove('is-loading');
-                    wrapper.disabled = false;
-                    image.classList.add('loaded');
-                    if (image.naturalWidth > 0 && image.naturalHeight > 0) {
-                        wrapper.style.aspectRatio =
-                            String(image.naturalWidth / image.naturalHeight);
-                    }
-                    if (record.columnIndex >= 0) {
-                        const nextScore = getEstimatedHeight(record);
-                        columnScores[record.columnIndex] += nextScore - record.score;
-                        record.score = nextScore;
-                    }
-                    successfulImages += 1;
-                    revealFirstImage();
-                } else {
-                    record.status = 'failed';
-                    if (record.columnIndex >= 0) {
-                        columnScores[record.columnIndex] = Math.max(
-                            0,
-                            columnScores[record.columnIndex] - record.score
-                        );
-                    }
-                    record.columnIndex = -1;
-                    record.score = 0;
-                    wrapper.remove();
-                    failedImages += 1;
-                    console.error(
-                        `Error loading image: ${item.thumbnail || item.original}`,
-                        error
-                    );
+                record.status = 'loaded';
+                wrapper.classList.remove('is-loading');
+                wrapper.disabled = false;
+                image.classList.add('loaded');
+                if (
+                    image.naturalWidth > 0
+                    && image.naturalHeight > 0
+                    && (!item.width || !item.height)
+                ) {
+                    item.width = image.naturalWidth;
+                    item.height = image.naturalHeight;
                 }
-                resolve();
-            };
-
-            const tryNextSource = () => {
-                cleanupAttempt();
-                if (sourceIndex >= sources.length) {
-                    image.removeAttribute('src');
-                    settle(false, new Error('All image sources failed'));
+                successfulImages += 1;
+                masonry.schedule({ preserveAnchor: window.scrollY > 0 });
+                revealFirstImage();
+                return;
+            } catch (error) {
+                lastError = error;
+                if (error.name === 'AbortError' || generation !== galleryGeneration) {
                     return;
                 }
+            }
+        }
 
-                const source = sources[sourceIndex];
-                sourceIndex += 1;
-                image.onload = () => {
-                    image.decode?.().catch?.(() => {});
-                    settle(true);
-                };
-                image.onerror = () => tryNextSource();
-                image.src = source;
-            };
-
-            record.cancel = () => settle(false, new Error('Image load cancelled'));
-            tryNextSource();
-        });
+        if (generation !== galleryGeneration) {
+            return;
+        }
+        record.status = 'failed';
+        failedImages += 1;
+        masonry.remove(record);
+        console.error(
+            `Error loading image: ${item.thumbnail || item.original}`,
+            lastError
+        );
     }
 
     async function runWithConcurrency(items, concurrency, worker) {
@@ -358,73 +564,98 @@ document.addEventListener('DOMContentLoaded', () => {
         await Promise.all(workers);
     }
 
-    async function loadNextImages() {
-        if (isLoading || currentIndex >= imageUrls.length) {
+    async function loadNextImages(source = 'manual') {
+        if (
+            isLoading
+            || (currentIndex >= imageUrls.length && !catalogNextCursor)
+            || (source === 'auto' && !connectionProfile.autoLoad)
+        ) {
             return;
         }
 
         const generation = galleryGeneration;
-        const startIndex = currentIndex;
-        const endIndex = Math.min(startIndex + imagesPerLoad, imageUrls.length);
-        const indexes = Array.from(
-            { length: endIndex - startIndex },
-            (_, offset) => startIndex + offset
-        );
-
-        currentIndex = endIndex;
         isLoading = true;
         updateLoadMoreButton();
 
-        await runWithConcurrency(
-            indexes,
-            MAX_THUMBNAIL_CONCURRENCY,
-            (index) => {
-                if (generation !== galleryGeneration || !imageUrls[index]) {
-                    return Promise.resolve();
-                }
-                return createImageRecord(imageUrls[index], index, generation);
+        try {
+            await ensureCatalogItems(generation);
+            if (generation !== galleryGeneration) {
+                return;
             }
-        );
+            if (currentIndex >= imageUrls.length) {
+                isLoading = false;
+                updateLoadMoreButton();
+                if (catalogTruncated || catalogNextCursor) {
+                    setViewState('partial', getPartialMessage());
+                }
+                return;
+            }
 
-        finishBatch(generation);
-    }
+            const startIndex = currentIndex;
+            const endIndex = Math.min(
+                startIndex + imagesPerLoad,
+                imageUrls.length
+            );
+            const records = Array.from(
+                { length: endIndex - startIndex },
+                (_, offset) => {
+                    const index = startIndex + offset;
+                    return createImageRecord(imageUrls[index], index, generation);
+                }
+            );
 
-    async function fetchJson(url, signal) {
-        const { data } = await fetchJsonResponse(url, signal);
-        return data;
-    }
-
-    async function fetchJsonResponse(url, signal) {
-        const response = await fetch(url, { signal });
-        if (!response.ok) {
-            throw new Error(`${url} returned HTTP ${response.status}`);
+            currentIndex = endIndex;
+            masonry.layoutNow();
+            await runWithConcurrency(
+                records,
+                connectionProfile.concurrency,
+                loadImageRecord
+            );
+            finishBatch(generation);
+        } catch (error) {
+            if (generation !== galleryGeneration || error.name === 'AbortError') {
+                return;
+            }
+            console.error('Error loading the next gallery page:', error);
+            catalogLoadError = true;
+            isLoading = false;
+            updateLoadMoreButton();
+            setViewState(
+                successfulImages > 0 ? 'partial' : 'fatal',
+                successfulImages > 0
+                    ? getPartialMessage()
+                    : '照片目录响应超时，请稍后重试。'
+            );
         }
-        return {
-            data: await response.json(),
-            response,
-        };
     }
 
     function resetGallery() {
         galleryGeneration += 1;
-        imageUrls = [];
+        catalogController?.abort();
+        catalogController = null;
+        catalogFetchPromise = null;
         imageRecords.forEach((record) => {
-            record?.cancel?.();
+            record?.controller?.abort();
             if (record?.image) {
                 record.image.onload = null;
                 record.image.onerror = null;
                 record.image.removeAttribute('src');
             }
         });
+        imageUrls = [];
         imageRecords = [];
+        viewer.setItems([]);
         currentIndex = 0;
         successfulImages = 0;
         failedImages = 0;
         invalidImages = 0;
         catalogTruncated = false;
+        catalogLoadError = false;
+        catalogNextCursor = null;
+        catalogUsesPagination = false;
         isLoading = false;
-        galleryElement.style.opacity = '';
-        rebuildColumns(getLayout(window.innerWidth).columns);
+        masonry.clear();
+        updateLayout({ force: true });
         updateLoadMoreButton();
     }
 
@@ -434,32 +665,65 @@ document.addEventListener('DOMContentLoaded', () => {
         dataController?.abort();
         dataController = new AbortController();
         const { signal } = dataController;
+
         resetGallery();
         setLoadingCopy('正在整理照片…');
         setViewState('loading');
 
         try {
-            const { data: urls, response } = await fetchJsonResponse('/images', signal);
+            const manifestUrl = document.querySelector(
+                'meta[name="gallery-manifest"]'
+            )?.content?.trim();
+            catalogUsesPagination = !manifestUrl;
+            const catalogRequestUrl = manifestUrl || getCatalogPageUrl();
+            const { data, response } = await fetchJsonResponse(
+                catalogRequestUrl,
+                { signal }
+            );
             if (requestId !== dataRequestId) {
                 return;
             }
-            catalogTruncated = response.headers.get('x-gallery-truncated') === 'true';
-            if (!Array.isArray(urls)) {
-                throw new TypeError('/images must return an array');
+
+            if (catalogUsesPagination) {
+                if (Array.isArray(data)) {
+                    catalogUsesPagination = false;
+                    catalogNextCursor = null;
+                    catalogTruncated = (
+                        response.headers.get('x-gallery-truncated') === 'true'
+                    );
+                    appendCatalogItems(data);
+                } else if (!data || typeof data !== 'object') {
+                    throw new TypeError('Paginated gallery catalog is invalid');
+                } else {
+                    catalogNextCursor = typeof data.nextCursor === 'string'
+                        && data.nextCursor.length > 0
+                        ? data.nextCursor
+                        : null;
+                    catalogTruncated = (
+                        data.truncated === true && !catalogNextCursor
+                    );
+                    appendCatalogItems(data.items);
+                    if (imageUrls.length === 0 && catalogNextCursor) {
+                        await ensureCatalogItems(galleryGeneration);
+                    }
+                }
+            } else {
+                const rawItems = Array.isArray(data) ? data : data?.items;
+                catalogTruncated = (
+                    response.headers.get('x-gallery-truncated') === 'true'
+                    || data?.truncated === true
+                );
+                appendCatalogItems(rawItems);
             }
 
-            invalidImages = urls.filter((item) => (
-                !item ||
-                typeof item.original !== 'string' ||
-                typeof item.thumbnail !== 'string'
-            )).length;
-            imageUrls = urls.filter((item) => (
-                item &&
-                typeof item.original === 'string' &&
-                typeof item.thumbnail === 'string'
-            ));
+            viewer.setItems(imageUrls);
             if (imageUrls.length === 0) {
                 updateLoadMoreButton();
+                if (catalogNextCursor) {
+                    setViewState('partial', getPartialMessage());
+                    void resolveDeepLink(galleryGeneration);
+                    return;
+                }
                 setViewState(
                     invalidImages > 0 ? 'fatal' : 'empty',
                     invalidImages > 0
@@ -469,19 +733,26 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
 
-            updateColumns(true);
-            await loadNextImages();
-        } catch (error) {
-            if (requestId !== dataRequestId) {
-                return;
+            updateLayout({ force: true });
+            setViewState('media-loading');
+            const deepLinkOpened = viewer.openFromLocation();
+            if (!deepLinkOpened) {
+                void resolveDeepLink(galleryGeneration);
             }
-            if (error.name === 'AbortError') {
+            await loadNextImages('initial');
+        } catch (error) {
+            if (requestId !== dataRequestId || error.name === 'AbortError') {
                 return;
             }
             console.error('Error loading gallery data:', error);
             isLoading = false;
             updateLoadMoreButton();
-            setViewState('fatal', '照片加载失败，请稍后重试。');
+            setViewState(
+                'fatal',
+                error.name === 'TimeoutError'
+                    ? '照片目录响应超时，请稍后重试。'
+                    : '照片加载失败，请稍后重试。'
+            );
         } finally {
             if (requestId === dataRequestId) {
                 dataController = null;
@@ -489,247 +760,42 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    function getExifKey(item) {
-        let key = '';
-        if (typeof item.key === 'string' && item.key.length > 0) {
-            key = item.key;
-        } else if (typeof item.original === 'string') {
-            try {
-                key = decodeURIComponent(new URL(item.original).pathname)
-                    .replace(/^\/+/, '');
-            } catch {
-                key = '';
-            }
-        }
-        return /\.jpe?g$/i.test(key) ? key : '';
-    }
-
-    function formatExif(data) {
-        const aperture = data.FNumber ? `f/${data.FNumber}` : 'N/A';
-        const exposure = Number(data.ExposureTime);
-        const shutter = exposure > 0
-            ? (exposure < 1 ? `1/${Math.round(1 / exposure)}s` : `${exposure}s`)
-            : 'N/A';
-        const iso = data.ISO || 'N/A';
-        return `光圈 ${aperture} · 快门 ${shutter} · ISO ${iso}`;
-    }
-
-    function renderModalStatus() {
-        exifInfo.textContent = [modalOriginalStatus, modalExifStatus]
-            .filter(Boolean)
-            .join(' · ');
-    }
-
-    function showModal() {
-        if (typeof modal.showModal === 'function') {
-            if (!modal.open) {
-                modal.showModal();
-            }
-        } else {
-            fallbackHiddenSiblings = Array.from(document.body.children)
-                .filter((element) => element !== modal)
-                .map((element) => ({
-                    element,
-                    ariaHidden: element.getAttribute('aria-hidden'),
-                }));
-            fallbackHiddenSiblings.forEach(({ element }) => {
-                element.setAttribute('aria-hidden', 'true');
-            });
-            modal.setAttribute('open', '');
-            modal.style.display = 'grid';
-        }
-        modal.setAttribute('aria-hidden', 'false');
-        document.body.classList.add('no-scroll');
-        closeButton?.focus({ preventScroll: true });
-    }
-
-    function restoreModalFocus() {
-        const target = focusBeforeModal;
-        focusBeforeModal = null;
-        if (target && target.isConnected && typeof target.focus === 'function') {
-            requestAnimationFrame(() => target.focus({ preventScroll: true }));
-        }
-    }
-
-    function cleanupModal() {
-        modalActive = false;
-        modalRequestId += 1;
-        currentExifController?.abort();
-        currentExifController = null;
-        if (currentModalPreloader) {
-            currentModalPreloader.onload = null;
-            currentModalPreloader.onerror = null;
-            currentModalPreloader.src = '';
-            currentModalPreloader = null;
-        }
-        modalImage.onload = null;
-        modalImage.onerror = null;
-        modalImage.removeAttribute('src');
-        modalImage.classList.remove('loaded');
-        modalImage.style.visibility = 'hidden';
-        modalImage.alt = '';
-        modalOriginalStatus = '';
-        modalExifStatus = '';
-        exifInfo.textContent = '';
-        fallbackHiddenSiblings.forEach(({ element, ariaHidden }) => {
-            if (ariaHidden === null) {
-                element.removeAttribute('aria-hidden');
-            } else {
-                element.setAttribute('aria-hidden', ariaHidden);
-            }
-        });
-        fallbackHiddenSiblings = [];
-        modal.setAttribute('aria-hidden', 'true');
-        document.body.classList.remove('no-scroll');
-    }
-
-    function closeModal() {
-        if (!modalActive && !modal.open && !modal.hasAttribute('open')) {
-            return;
-        }
-
-        cleanupModal();
-        if (typeof modal.close === 'function' && modal.open) {
-            modal.close();
-        } else {
-            modal.removeAttribute('open');
-            modal.style.display = 'none';
-        }
-        restoreModalFocus();
-    }
-
-    async function openModal(item) {
-        const requestId = modalRequestId + 1;
-        modalRequestId = requestId;
-
-        if (!modalActive) {
-            focusBeforeModal = document.activeElement;
-        }
-        modalActive = true;
-        currentExifController?.abort();
-        currentExifController = null;
-        if (currentModalPreloader) {
-            currentModalPreloader.onload = null;
-            currentModalPreloader.onerror = null;
-            currentModalPreloader.src = '';
-        }
-
-        modalImage.onload = null;
-        modalImage.onerror = null;
-        modalImage.removeAttribute('src');
-        modalImage.classList.remove('loaded');
-        const itemIndex = imageUrls.indexOf(item);
-        const record = imageRecords[itemIndex];
-        const previewSource = record?.image?.currentSrc
-            || record?.image?.src
-            || item.thumbnail;
-        modalImage.style.visibility = previewSource ? 'visible' : 'hidden';
-        modalImage.alt = `照片 ${itemIndex + 1}`;
-        if (previewSource) {
-            modalImage.src = previewSource;
-            modalImage.classList.add('loaded');
-        }
-        modalOriginalStatus = '正在加载原图…';
-        modalExifStatus = '正在加载拍摄参数…';
-        renderModalStatus();
-
-        showModal();
-
-        const preloader = new Image();
-        currentModalPreloader = preloader;
-        preloader.loading = 'eager';
-        preloader.decoding = 'async';
-        preloader.fetchPriority = 'high';
-        preloader.onload = async () => {
-            try {
-                await preloader.decode?.();
-            } catch {
-                // The load event already confirms the image is displayable.
-            }
-            if (requestId !== modalRequestId || !modalActive) {
-                return;
-            }
-            modalImage.src = item.original;
-            modalImage.style.visibility = 'visible';
-            modalImage.classList.add('loaded');
-            modalOriginalStatus = '';
-            renderModalStatus();
-        };
-        preloader.onerror = () => {
-            if (requestId !== modalRequestId || !modalActive) {
-                return;
-            }
-            if (!previewSource) {
-                modalImage.style.visibility = 'hidden';
-            }
-            modalOriginalStatus = previewSource
-                ? '原图加载失败，正在显示预览图。'
-                : '原图加载失败。';
-            renderModalStatus();
-        };
-        preloader.src = item.original;
-
-        const key = getExifKey(item);
-        if (!key) {
-            modalExifStatus = '拍摄参数暂不可用。';
-            renderModalStatus();
-            return;
-        }
-
-        const exifController = new AbortController();
-        currentExifController = exifController;
-        try {
-            const data = await fetchJson(
-                `/exif/${encodeURIComponent(key)}`,
-                exifController.signal
-            );
-            if (requestId === modalRequestId && modalActive) {
-                modalExifStatus = formatExif(data);
-                renderModalStatus();
-            }
-        } catch (error) {
-            if (error.name !== 'AbortError' && requestId === modalRequestId && modalActive) {
-                console.error('Error fetching EXIF data:', error);
-                modalExifStatus = '拍摄参数加载失败。';
-                renderModalStatus();
-            }
-        } finally {
-            if (currentExifController === exifController) {
-                currentExifController = null;
-            }
-        }
-    }
-
-    function scheduleSentinelCheck() {
-        requestAnimationFrame(() => {
-            if (
-                !isLoading &&
-                currentIndex < imageUrls.length &&
-                sentinel &&
-                sentinel.getBoundingClientRect().top <=
-                    window.innerHeight + SENTINEL_ROOT_MARGIN
-            ) {
-                loadNextImages();
-            }
-        });
-    }
-
     function setupSentinelObserver() {
-        if (!sentinel || !('IntersectionObserver' in window)) {
+        sentinelObserver?.disconnect();
+        sentinelObserver = null;
+        if (
+            !sentinel
+            || !connectionProfile.autoLoad
+            || !('IntersectionObserver' in window)
+        ) {
             return;
         }
+
         sentinelObserver = new IntersectionObserver((entries) => {
             if (
-                entries.some((entry) => entry.isIntersecting) &&
-                !isLoading &&
-                currentIndex < imageUrls.length
+                entries.some((entry) => entry.isIntersecting)
+                && !autoLoadSuspended
+                && !isLoading
+                && (
+                    currentIndex < imageUrls.length
+                    || Boolean(catalogNextCursor)
+                )
             ) {
-                loadNextImages();
+                loadNextImages('auto');
             }
         }, {
-            rootMargin: `${SENTINEL_ROOT_MARGIN}px 0px`,
+            rootMargin: `${connectionProfile.rootMargin}px 0px`,
         });
         sentinelObserver.observe(sentinel);
+    }
+
+    function refreshConnectionProfile() {
+        connectionProfile = getConnectionProfile();
+        document.body.dataset.network = connectionProfile.saveData
+            ? 'save-data'
+            : (connectionProfile.slow ? 'slow' : 'normal');
+        updateLayout({ force: true, preserveAnchor: true });
+        setupSentinelObserver();
     }
 
     function updateHeaderForScroll() {
@@ -749,56 +815,31 @@ document.addEventListener('DOMContentLoaded', () => {
             headerHidden = false;
         }
 
-        if (header) {
-            header.classList.toggle('is-hidden', headerHidden);
-        }
+        header?.classList.toggle('is-hidden', headerHidden);
         lastScrollY = currentScrollY;
     }
 
-    loadMoreButton.addEventListener('click', loadNextImages);
+    loadMoreButton.addEventListener('click', () => loadNextImages('manual'));
     retryButton?.addEventListener('click', loadGalleryData);
-    closeButton?.addEventListener('click', closeModal);
-    modal.addEventListener('click', (event) => {
-        if (event.target === modal) {
-            closeModal();
-        }
-    });
-    modal.addEventListener('cancel', (event) => {
-        event.preventDefault();
-        closeModal();
-    });
-    modal.addEventListener('close', () => {
-        if (modalActive) {
-            cleanupModal();
-            restoreModalFocus();
-        }
-    });
-    document.addEventListener('keydown', (event) => {
-        if (
-            event.key === 'Tab'
-            && modalActive
-            && typeof modal.showModal !== 'function'
-        ) {
-            event.preventDefault();
-            closeButton?.focus({ preventScroll: true });
-            return;
-        }
-        if (event.key === 'Escape' && modalActive) {
-            event.preventDefault();
-            closeModal();
-        }
-    });
     window.addEventListener('resize', () => {
         if (resizeFrame) {
             return;
         }
+        autoLoadSuspended = true;
         resizeFrame = requestAnimationFrame(() => {
             resizeFrame = 0;
             galleryElement.style.removeProperty('margin-top');
-            updateColumns();
+            updateLayout({ preserveAnchor: true });
+            requestAnimationFrame(() => {
+                autoLoadSuspended = false;
+            });
         });
     }, { passive: true });
     window.addEventListener('scroll', () => {
+        if (autoLoadSuspended) {
+            lastScrollY = Math.max(0, window.scrollY);
+            return;
+        }
         if (!scrollFrame) {
             scrollFrame = requestAnimationFrame(updateHeaderForScroll);
         }
@@ -809,7 +850,13 @@ document.addEventListener('DOMContentLoaded', () => {
         header.classList.remove('is-hidden');
     });
 
-    updateColumns(true);
-    setupSentinelObserver();
+    const connection = navigator.connection;
+    if (typeof connection?.addEventListener === 'function') {
+        connection.addEventListener('change', refreshConnectionProfile);
+    } else if (typeof connection?.addListener === 'function') {
+        connection.addListener(refreshConnectionProfile);
+    }
+
+    refreshConnectionProfile();
     loadGalleryData();
 });

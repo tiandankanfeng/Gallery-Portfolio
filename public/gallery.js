@@ -68,6 +68,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const modalTitle = document.getElementById('modal-photo-title');
     const modalCaption = document.getElementById('modal-caption');
     const modalLoadStatus = document.getElementById('modal-load-status');
+    const modalRetryHd = document.getElementById('modal-retry-hd');
+    const modalHdPill = document.getElementById('modal-hd-pill');
+    const modalHdPillText = document.getElementById('modal-hd-pill-text');
+    const modalOriginalLink = document.getElementById('modal-original-link');
     const modalStage = modal?.querySelector('.modal-stage');
 
     const requiredNodes = [
@@ -169,6 +173,10 @@ document.addEventListener('DOMContentLoaded', () => {
         title: modalTitle,
         caption: modalCaption,
         loadStatus: modalLoadStatus,
+        retryHdButton: modalRetryHd,
+        hdPill: modalHdPill,
+        hdPillText: modalHdPillText,
+        originalLink: modalOriginalLink,
         exifInfo,
         stage: modalStage,
         onToast: showToast,
@@ -320,19 +328,25 @@ document.addEventListener('DOMContentLoaded', () => {
             heroMedia.style.backgroundPosition = 'center 52%';
         }
 
-        const heroSrc = connectionProfile.saveData
-            ? (item.thumbnail || item.original)
-            : (item.original || item.thumbnail);
+        const heroSources = [...new Set(
+            connectionProfile.saveData
+                ? [item.thumbnail, item.display, item.original]
+                : [item.display, item.original, item.thumbnail]
+        ).values()].filter(Boolean);
+        let heroAttempt = 0;
 
         heroImg.classList.remove('is-ready');
         heroImg.alt = item.alt || label;
         heroImg.onload = () => heroImg.classList.add('is-ready');
         heroImg.onerror = () => {
-            if (heroImg.src !== item.thumbnail && item.thumbnail) {
-                heroImg.src = item.thumbnail;
+            heroAttempt += 1;
+            if (heroAttempt < heroSources.length) {
+                heroImg.src = heroSources[heroAttempt];
             }
         };
-        heroImg.src = heroSrc;
+        if (heroSources.length > 0) {
+            heroImg.src = heroSources[0];
+        }
         if (heroImg.complete && heroImg.naturalWidth > 0) {
             heroImg.classList.add('is-ready');
         }
@@ -842,7 +856,8 @@ document.addEventListener('DOMContentLoaded', () => {
             generation,
         } = record;
         const sources = [...new Set([
-            item.thumbnail || item.original,
+            item.thumbnail || item.display || item.original,
+            item.display,
             item.original,
         ].filter(Boolean))];
         let lastError = null;

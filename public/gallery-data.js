@@ -1,5 +1,6 @@
-export const REQUEST_TIMEOUT_MS = 12_000;
-export const IMAGE_TIMEOUT_MS = 12_000;
+export const REQUEST_TIMEOUT_MS = 15_000;
+export const IMAGE_TIMEOUT_MS = 30_000;
+export const ORIGINAL_IMAGE_TIMEOUT_MS = 45_000;
 
 const FILM_PREFIX_MAP = [
     [/^135ne\b/i, '135 NE'],
@@ -261,6 +262,7 @@ export function normalizeGalleryItem(item, index) {
     return {
         ...item,
         id: getGalleryItemId(item, index),
+        display: typeof item.display === 'string' ? item.display.trim() : '',
         width: width > 0 ? width : 0,
         height: height > 0 ? height : 0,
         variants,

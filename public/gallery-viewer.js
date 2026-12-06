@@ -1,4 +1,6 @@
 import {
+    IMAGE_TIMEOUT_MS,
+    ORIGINAL_IMAGE_TIMEOUT_MS,
     fetchJson,
     formatExifTimestamp,
     formatShutterSpeed,
@@ -107,6 +109,10 @@ export class GalleryViewer {
         title,
         caption,
         loadStatus,
+        retryHdButton,
+        hdPill,
+        hdPillText,
+        originalLink,
         exifInfo,
         stage,
         onToast,
@@ -141,6 +147,10 @@ export class GalleryViewer {
         this.title = title;
         this.caption = caption;
         this.loadStatus = loadStatus;
+        this.retryHdButton = retryHdButton;
+        this.hdPill = hdPill;
+        this.hdPillText = hdPillText;
+        this.originalLink = originalLink;
         this.exifInfo = exifInfo;
         this.stage = stage;
         this.onToast = onToast;
@@ -173,6 +183,9 @@ export class GalleryViewer {
         this.slideshowTimer = null;
         this.dragState = null;
         this.activeGhost = null;
+        this.hdPillTimer = 0;
+        this.currentLoadedTier = '';
+        this.currentPreviewSource = '';
 
         this.boundPopState = (event) => this.handlePopState(event);
         this.bind();
@@ -197,6 +210,15 @@ export class GalleryViewer {
         this.zoomButton?.addEventListener('click', () => this.toggleZoom());
         this.playButton?.addEventListener('click', () => this.toggleSlideshow());
         this.infoButton?.addEventListener('click', () => this.toggleDrawer());
+        this.retryHdButton?.addEventListener('click', () => {
+            if (!this.active || this.currentIndex < 0) return;
+            const item = this.items[this.currentIndex];
+            if (item) {
+                this.retryHdButton.hidden = true;
+                this.loadStatus.textContent = '正在重新加载高清画面…';
+                this.loadOriginal(item, this.requestId, this.currentPreviewSource);
+            }
+        });
 
         this.dialog.addEventListener('click', (event) => {
             if (event.target === this.dialog) {
@@ -552,7 +574,71 @@ export class GalleryViewer {
             this.panX = 0;
             this.panY = 0;
             this.applyTransform(false);
+            this.upgradeToFullOriginalIfNeeded();
         }
+    }
+
+    scheduleHdPill(text = '正在显影高清画面…') {
+        this.hideHdPill();
+        if (!this.hdPill) return;
+        this.hdPillTimer = window.setTimeout(() => {
+            this.hdPillTimer = 0;
+            if (!this.active || !this.hdPill) return;
+            if (this.hdPillText) this.hdPillText.textContent = text;
+            this.hdPill.hidden = false;
+        }, 240);
+    }
+
+    hideHdPill() {
+        if (this.hdPillTimer) {
+            window.clearTimeout(this.hdPillTimer);
+            this.hdPillTimer = 0;
+        }
+        if (this.hdPill) {
+            this.hdPill.hidden = true;
+        }
+    }
+
+    upgradeToFullOriginalIfNeeded() {
+        if (!this.active || this.currentIndex < 0 || this.currentLoadedTier === 'original') {
+            return;
+        }
+        const item = this.items[this.currentIndex];
+        if (!item?.original || item.original === this.image.src) {
+            return;
+        }
+        const needsOriginal = item.width > 2048 || item.height > 2048;
+        if (!needsOriginal) {
+            return;
+        }
+        const requestId = this.requestId;
+        this.mediaController?.abort();
+        const controller = new AbortController();
+        this.mediaController = controller;
+        const preloader = new Image();
+        preloader.decoding = 'async';
+        this.scheduleHdPill('正在加载全像素原图…');
+        loadImageSource(preloader, item.original, {
+            signal: controller.signal,
+            timeoutMs: ORIGINAL_IMAGE_TIMEOUT_MS,
+        })
+            .then(() => preloader.decode().catch(() => {}))
+            .then(() => {
+                if (requestId !== this.requestId || !this.active) return;
+                this.image.src = item.original;
+                this.currentLoadedTier = 'original';
+                this.hideHdPill();
+            })
+            .catch(() => {
+                if (requestId === this.requestId) {
+                    this.hideHdPill();
+                }
+            })
+            .finally(() => {
+                if (this.mediaController === controller) {
+                    this.mediaController = null;
+                }
+            });
     }
 
     applyTransform(instant = false) {
@@ -768,9 +854,25 @@ export class GalleryViewer {
             this.dateTop.hidden = !item.dateLabel;
         }
 
-        const captionText = item.caption || [item.series, item.year].filter(Boolean).join(' · ');
+        const fallbackMeta = item.series || (!item.dateLabel ? item.year : '');
+        const captionText = item.caption || fallbackMeta;
         this.caption.textContent = captionText;
         this.caption.hidden = !captionText;
+
+        if (this.originalLink) {
+            if (item.original) {
+                this.originalLink.href = item.original;
+                this.originalLink.textContent = item.width > 0 && item.height > 0
+                    ? `查看原始底片 · ${item.width}×${item.height}`
+                    : '查看原始底片';
+                this.originalLink.hidden = false;
+            } else {
+                this.originalLink.hidden = true;
+            }
+        }
+        if (this.retryHdButton) {
+            this.retryHdButton.hidden = true;
+        }
 
         if (this.barTitle) this.barTitle.textContent = label;
         if (this.barMeta) {
@@ -816,7 +918,12 @@ export class GalleryViewer {
             }, { once: true });
         }
 
-        this.loadStatus.textContent = previewSource === item.original ? '' : '正在加载原图…';
+        this.currentPreviewSource = previewSource || '';
+        const primaryTarget = item.display || item.original;
+        this.currentLoadedTier = previewSource === item.original
+            ? 'original'
+            : (previewSource && previewSource === item.display ? 'display' : 'preview');
+        this.loadStatus.textContent = previewSource === primaryTarget ? '' : '正在显影高清画面…';
         this.loadOriginal(item, requestId, previewSource);
         this.loadExif(item, requestId);
         return previewSource;
@@ -837,43 +944,87 @@ export class GalleryViewer {
     }
 
     async loadOriginal(item, requestId, previewSource) {
-        if (previewSource === item.original) {
+        const candidates = [];
+        if (item.display && item.display !== previewSource) {
+            candidates.push({
+                url: item.display,
+                timeoutMs: IMAGE_TIMEOUT_MS,
+                tier: 'display',
+            });
+        }
+        if (item.original && item.original !== previewSource && item.original !== item.display) {
+            candidates.push({
+                url: item.original,
+                timeoutMs: ORIGINAL_IMAGE_TIMEOUT_MS,
+                tier: 'original',
+            });
+        }
+
+        if (candidates.length === 0) {
+            this.hideHdPill();
+            this.loadStatus.textContent = '';
             this.prefetchAdjacent();
             return;
         }
+
         const controller = new AbortController();
         this.mediaController = controller;
-        const preloader = new Image();
-        preloader.decoding = 'async';
-        preloader.fetchPriority = 'high';
+        this.scheduleHdPill('正在显影高清画面…');
 
         try {
-            await loadImageSource(preloader, item.original, {
-                signal: controller.signal,
-            });
-            try {
-                await preloader.decode();
-            } catch {
-                // Load event already confirms image is displayable.
+            let lastError = null;
+            for (const candidate of candidates) {
+                const preloader = new Image();
+                preloader.decoding = 'async';
+                preloader.fetchPriority = 'high';
+                try {
+                    await loadImageSource(preloader, candidate.url, {
+                        signal: controller.signal,
+                        timeoutMs: candidate.timeoutMs,
+                    });
+                    try {
+                        await preloader.decode();
+                    } catch {
+                        // Load event already confirms image is displayable.
+                    }
+                    if (requestId !== this.requestId || !this.active) {
+                        return;
+                    }
+                    this.image.src = candidate.url;
+                    this.image.style.visibility = 'visible';
+                    this.currentLoadedTier = candidate.tier;
+                    if (this.ambientImage) {
+                        this.ambientImage.src = candidate.url;
+                    }
+                    this.hideHdPill();
+                    if (this.retryHdButton) {
+                        this.retryHdButton.hidden = true;
+                    }
+                    this.loadStatus.textContent = '';
+                    this.prefetchAdjacent();
+                    return;
+                } catch (error) {
+                    if (error.name === 'AbortError' || requestId !== this.requestId) {
+                        return;
+                    }
+                    lastError = error;
+                }
             }
+
             if (requestId !== this.requestId || !this.active) {
                 return;
             }
-            this.image.src = item.original;
-            this.image.style.visibility = 'visible';
-            if (this.ambientImage) {
-                this.ambientImage.src = item.original;
-            }
-            this.loadStatus.textContent = '';
-            this.prefetchAdjacent();
-        } catch (error) {
-            if (error.name === 'AbortError' || requestId !== this.requestId) {
-                return;
-            }
+            this.hideHdPill();
             this.image.classList.toggle('has-error', !previewSource);
             this.loadStatus.textContent = previewSource
-                ? '原图暂时无法加载，正在显示预览图。'
+                ? '高清画面暂时无法加载，当前显示卡片预览。'
                 : '照片暂时无法加载。';
+            if (this.retryHdButton) {
+                this.retryHdButton.hidden = false;
+            }
+            if (lastError) {
+                console.warn('Viewer HD load failed:', lastError.message);
+            }
         } finally {
             if (this.mediaController === controller) {
                 this.mediaController = null;
@@ -934,9 +1085,12 @@ export class GalleryViewer {
         [this.currentIndex - 1, this.currentIndex + 1]
             .filter((index) => index >= 0 && index < this.items.length)
             .forEach((index) => {
+                const targetItem = this.items[index];
+                const source = targetItem.display || targetItem.original;
+                if (!source) return;
                 const preloader = new Image();
                 preloader.decoding = 'async';
-                loadImageSource(preloader, this.items[index].original, {
+                loadImageSource(preloader, source, {
                     signal: controller.signal,
                 }).catch(() => {});
             });
@@ -1146,6 +1300,7 @@ export class GalleryViewer {
     }
 
     abortRequests() {
+        this.hideHdPill();
         this.mediaController?.abort();
         this.exifController?.abort();
         this.prefetchController?.abort();
@@ -1176,6 +1331,11 @@ export class GalleryViewer {
         this.image.style.visibility = 'hidden';
         this.image.alt = '';
         if (this.ambientImage) this.ambientImage.removeAttribute('src');
+        this.hideHdPill();
+        if (this.retryHdButton) this.retryHdButton.hidden = true;
+        if (this.originalLink) this.originalLink.hidden = true;
+        this.currentLoadedTier = '';
+        this.currentPreviewSource = '';
         this.loadStatus.textContent = '';
         this.exifInfo.textContent = '';
         this.exifGrid?.replaceChildren();

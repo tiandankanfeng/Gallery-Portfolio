@@ -322,6 +322,10 @@
             <div class="modal-photo-wrap" id="modal-photo-wrap">
               <img class="modal-content" id="img01" alt="" draggable="false" />
             </div>
+            <div class="modal-hd-pill" id="modal-hd-pill" hidden aria-hidden="true">
+              <span class="hd-dot"></span>
+              <span id="modal-hd-pill-text">正在显影高清画面…</span>
+            </div>
             <button
               id="modal-next"
               class="modal-nav modal-nav--next"
@@ -362,6 +366,15 @@
                 role="status"
                 aria-live="polite"
               ></p>
+              <button
+                id="modal-retry-hd"
+                class="modal-retry-btn"
+                type="button"
+                tabindex="-1"
+                hidden
+              >
+                重新加载高清图
+              </button>
             </div>
 
             <div class="modal-palette-section" id="modal-palette-section" hidden>
@@ -374,6 +387,19 @@
               <div class="exif-grid" id="exif-grid"></div>
               <p id="exif-info" class="exif-summary-text" aria-live="polite"></p>
             </details>
+
+            <div class="drawer-actions">
+              <a
+                id="modal-original-link"
+                class="drawer-original-link tabular"
+                tabindex="-1"
+                target="_blank"
+                rel="noopener noreferrer"
+                hidden
+              >
+                查看原始底片
+              </a>
+            </div>
 
             <p class="drawer-hint">
               方向键 ← → 切换 · 双击或滚轮缩放<br />

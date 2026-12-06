@@ -8,6 +8,14 @@ const dotenv = require('dotenv');
 const path = require('path');
 const exifParser = require('exif-parser');
 
+let sharpModule = null;
+try {
+  // Static require allows Vercel NFT to trace sharp and its Linux x64 binaries.
+  sharpModule = require('sharp');
+} catch {
+  sharpModule = null;
+}
+
 dotenv.config();
 
 const app = express();
@@ -33,6 +41,20 @@ const CONFIG_BROWSER_TTL = 300;
 const CONFIG_CDN_TTL = 86_400;
 const EXIF_BROWSER_TTL = 300;
 const EXIF_CDN_TTL = 3_600;
+const MEDIA_R2_TIMEOUT_MS = 20_000;
+const MAX_MEDIA_OBJECT_BYTES = 35 * 1024 * 1024;
+const MEDIA_IMMUTABLE_TTL = 31_536_000;
+const MEDIA_CARD_WIDTH = 960;
+const MEDIA_DISPLAY_WIDTH = 2048;
+const MEDIA_ALLOWED_WIDTHS = new Set([480, 960, 1440, 2048]);
+const MEDIA_ALLOWED_FORMATS = new Set(['webp', 'jpeg']);
+const optimizableMediaExtensions = new Set([
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.avif',
+]);
 
 const BUCKET_NAME = process.env.R2_BUCKET_NAME;
 const IMAGE_BASE_URL = (process.env.R2_IMAGE_BASE_URL || '').replace(/\/+$/, '');
@@ -172,6 +194,45 @@ function isValidExifKey(key) {
 
 function isExifSupportedKey(key) {
   return exifImageExtensions.has(path.posix.extname(key).toLowerCase());
+}
+
+function isOptimizableMediaKey(key) {
+  if (!isValidExifKey(key)) {
+    return false;
+  }
+  return optimizableMediaExtensions.has(path.posix.extname(key).toLowerCase());
+}
+
+function canOptimizeMedia() {
+  return Boolean(sharpModule) && process.env.DISABLE_MEDIA_OPTIMIZER !== 'true';
+}
+
+function buildMediaUrl(key, width, format = 'webp') {
+  return `/media?key=${encodeURIComponent(key)}&w=${width}&f=${format}`;
+}
+
+function parseMediaParams(query) {
+  const params = query && typeof query === 'object' ? query : {};
+  const key = typeof params.key === 'string' ? params.key : '';
+  if (!isOptimizableMediaKey(key)) {
+    throw new ServiceError('Invalid media key', 400, 'INVALID_MEDIA_KEY');
+  }
+
+  const rawWidth = Array.isArray(params.w) ? params.w[0] : params.w;
+  const width = Number(rawWidth);
+  if (!Number.isInteger(width) || !MEDIA_ALLOWED_WIDTHS.has(width)) {
+    throw new ServiceError('Invalid media width', 400, 'INVALID_MEDIA_WIDTH');
+  }
+
+  const rawFormat = Array.isArray(params.f) ? params.f[0] : params.f;
+  const format = rawFormat === undefined || rawFormat === ''
+    ? 'webp'
+    : String(rawFormat).toLowerCase();
+  if (!MEDIA_ALLOWED_FORMATS.has(format)) {
+    throw new ServiceError('Invalid media format', 400, 'INVALID_MEDIA_FORMAT');
+  }
+
+  return { key, width, format };
 }
 
 function getPreviewKey(key) {
@@ -556,8 +617,9 @@ async function getObjectBuffer(key, options = {}) {
   const {
     range,
     maxBytes = MAX_EXIF_OBJECT_BYTES,
+    timeoutMs = R2_REQUEST_TIMEOUT_MS,
   } = options;
-  const deadline = createDeadline();
+  const deadline = createDeadline(timeoutMs);
 
   try {
     const response = await s3Client.send(new GetObjectCommand({
@@ -687,11 +749,68 @@ function sendRouteError(res, error, fallbackMessage) {
   res.status(statusCode).send(fallbackMessage);
 }
 
+async function renderOptimizedMedia(key, width, format) {
+  if (!sharpModule || !BUCKET_NAME) {
+    throw new ServiceError(
+      'Image optimizer unavailable',
+      503,
+      'MEDIA_OPTIMIZER_UNAVAILABLE'
+    );
+  }
+  const sourceBuffer = await getObjectBuffer(key, {
+    maxBytes: MAX_MEDIA_OBJECT_BYTES,
+    timeoutMs: MEDIA_R2_TIMEOUT_MS,
+  });
+
+  try {
+    let pipeline = sharpModule(sourceBuffer, {
+      failOn: 'none',
+      limitInputPixels: 120_000_000,
+    })
+      .rotate()
+      .resize({
+        width,
+        withoutEnlargement: true,
+        fit: 'inside',
+      });
+
+    if (format === 'jpeg') {
+      pipeline = pipeline.jpeg({
+        quality: width >= 1440 ? 86 : 82,
+        progressive: true,
+        mozjpeg: true,
+      });
+    } else {
+      pipeline = pipeline.webp({
+        quality: width >= 1440 ? 85 : 82,
+        effort: 4,
+      });
+    }
+
+    return await pipeline.toBuffer();
+  } catch (error) {
+    throw new ServiceError(
+      'Unable to optimize image',
+      502,
+      'MEDIA_TRANSFORM_FAILED',
+      error
+    );
+  }
+}
+
 function hydrateManifestItem(item) {
   if (!IMAGE_BASE_URL || !item || typeof item.key !== 'string' || !item.key) {
     return item;
   }
   const original = getPublicUrl(item.key);
+  if (canOptimizeMedia() && isOptimizableMediaKey(item.key)) {
+    return {
+      ...item,
+      original,
+      thumbnail: buildMediaUrl(item.key, MEDIA_CARD_WIDTH, 'webp'),
+      display: buildMediaUrl(item.key, MEDIA_DISPLAY_WIDTH, 'webp'),
+    };
+  }
   const thumbnail = item.hasPreview === false
     ? original
     : getPublicUrl(getPreviewKey(item.key));
@@ -790,6 +909,37 @@ app.get('/images', async (req, res) => {
   }
 });
 
+app.get('/media', async (req, res) => {
+  let mediaParams;
+  try {
+    mediaParams = parseMediaParams(req.query);
+  } catch (error) {
+    setNoStore(res);
+    return res.status(400).send(error.message);
+  }
+
+  try {
+    const outputBuffer = await renderOptimizedMedia(
+      mediaParams.key,
+      mediaParams.width,
+      mediaParams.format
+    );
+    res.set(
+      'Content-Type',
+      mediaParams.format === 'jpeg' ? 'image/jpeg' : 'image/webp'
+    );
+    res.set('Cache-Control', `public, max-age=${MEDIA_IMMUTABLE_TTL}, immutable`);
+    res.set(
+      'Vercel-CDN-Cache-Control',
+      `public, max-age=${MEDIA_IMMUTABLE_TTL}, immutable`
+    );
+    res.set('X-Content-Type-Options', 'nosniff');
+    return res.status(200).send(outputBuffer);
+  } catch (error) {
+    return sendRouteError(res, error, 'Error optimizing media');
+  }
+});
+
 app.get('/exif/:key', async (req, res) => {
   const key = req.params.key;
   if (!isValidExifKey(key)) {
@@ -879,12 +1029,15 @@ module.exports = app;
 module.exports._test = {
   EXIF_RANGE_BYTES,
   buildImageList,
+  buildMediaUrl,
+  canOptimizeMedia,
   decodeImageCursor,
   encodeImageCursor,
   getExifData,
   getPreviewKey,
   hydrateManifestItem,
   isExifSupportedKey,
+  isOptimizableMediaKey,
   isOriginalImageKey,
   isPreviewImageKey,
   isValidExifKey,
@@ -894,4 +1047,6 @@ module.exports._test = {
   normalizeImageDir,
   parseImagePagination,
   parseExifData,
+  parseMediaParams,
+  renderOptimizedMedia,
 };

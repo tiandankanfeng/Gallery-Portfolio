@@ -7,6 +7,8 @@ const routes = new Map();
 const sentCommands = [];
 let sendImplementation = async () => ({});
 let parseImplementation = () => ({ tags: {} });
+let sharpCalls = [];
+let sharpOutputImplementation = async () => Buffer.from('mock-webp-bytes');
 
 class MockCommand {
   constructor(input) {
@@ -63,6 +65,34 @@ Module._load = function loadWithMocks(request, parent, isMain) {
           },
         };
       },
+    };
+  }
+  if (request === 'sharp') {
+    return function mockSharp(buffer, options) {
+      const call = { buffer, options, ops: [] };
+      sharpCalls.push(call);
+      const chain = {
+        rotate() {
+          call.ops.push({ op: 'rotate' });
+          return chain;
+        },
+        resize(resizeOpts) {
+          call.ops.push({ op: 'resize', ...resizeOpts });
+          return chain;
+        },
+        webp(webpOpts) {
+          call.ops.push({ op: 'webp', ...webpOpts });
+          return chain;
+        },
+        jpeg(jpegOpts) {
+          call.ops.push({ op: 'jpeg', ...jpegOpts });
+          return chain;
+        },
+        async toBuffer() {
+          return sharpOutputImplementation(call);
+        },
+      };
+      return chain;
     };
   }
   return originalLoad(request, parent, isMain);
@@ -594,7 +624,7 @@ test('GET /manifest serves cached manifest JSON from R2 and maps missing manifes
   assert.equal(missRes.statusCode, 404);
 });
 
-test('listManifestPage paginates with opaque cursors and hydrates public URLs from IMAGE_BASE_URL', () => {
+test('listManifestPage paginates with opaque cursors and hydrates media optimizer URLs', () => {
   const manifestItems = [
     {
       id: 'm1',
@@ -606,11 +636,11 @@ test('listManifestPage paginates with opaque cursors and hydrates public URLs fr
     },
     {
       id: 'm2',
-      key: 'gallery/canon-r50.webp',
-      original: 'https://old-r2.dev/gallery/canon-r50.webp',
-      thumbnail: 'https://old-r2.dev/gallery/canon-r50.webp',
+      key: 'gallery/loop.gif',
+      original: 'https://old-r2.dev/gallery/loop.gif',
+      thumbnail: 'https://old-r2.dev/gallery/loop.gif',
       hasPreview: false,
-      film: 'Canon R50',
+      film: '随手存',
     },
     {
       id: 'm3',
@@ -632,12 +662,18 @@ test('listManifestPage paginates with opaque cursors and hydrates public URLs fr
   );
   assert.equal(
     first.items[0].thumbnail,
-    'https://images.example.com/gallery/preview/135ne%202024-12-08.jpg'
+    '/media?key=gallery%2F135ne%202024-12-08.jpg&w=960&f=webp'
   );
   assert.equal(
-    first.items[1].thumbnail,
-    'https://images.example.com/gallery/canon-r50.webp'
+    first.items[0].display,
+    '/media?key=gallery%2F135ne%202024-12-08.jpg&w=2048&f=webp'
   );
+  // Animated GIFs stay untouched on direct original URL.
+  assert.equal(
+    first.items[1].thumbnail,
+    'https://images.example.com/gallery/loop.gif'
+  );
+  assert.equal(first.items[1].display, undefined);
 
   const token = server._test.decodeImageCursor(first.nextCursor);
   const second = server._test.listManifestPage(manifestItems, 2, token);
@@ -650,4 +686,75 @@ test('listManifestPage paginates with opaque cursors and hydrates public URLs fr
     () => server._test.listManifestPage(manifestItems, 2, 'not-a-manifest-token'),
     /Invalid cursor/
   );
+});
+
+test('GET /media rejects invalid keys, widths, and formats before touching R2', async () => {
+  sentCommands.length = 0;
+
+  for (const query of [
+    { key: 'other/photo.jpg', w: '960' },
+    { key: 'gallery/preview/photo.jpg', w: '960' },
+    { key: 'gallery/../secret.jpg', w: '960' },
+    { key: 'gallery/anim.gif', w: '960' },
+    { key: 'gallery/photo.jpg', w: '999' },
+    { key: 'gallery/photo.jpg', w: '960', f: 'png' },
+  ]) {
+    const res = createResponse();
+    await routes.get('/media')({ query }, res);
+    assert.equal(res.statusCode, 400);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+  }
+
+  assert.equal(sentCommands.length, 0);
+});
+
+test('GET /media resizes R2 originals via sharp with immutable edge cache headers', async () => {
+  sentCommands.length = 0;
+  sharpCalls = [];
+  sharpOutputImplementation = async () => Buffer.from('optimized-webp-data');
+  sendImplementation = async (command) => {
+    assert.ok(command instanceof GetObjectCommand);
+    assert.equal(command.input.Key, 'gallery/IMG_0955.JPG');
+    return {
+      Body: Readable.from([Buffer.from('raw-camera-jpeg')]),
+      ContentLength: 15,
+    };
+  };
+
+  const res = createResponse();
+  await routes.get('/media')({
+    query: { key: 'gallery/IMG_0955.JPG', w: '2048', f: 'webp' },
+  }, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.headers.get('content-type'), 'image/webp');
+  assert.match(res.headers.get('cache-control'), /max-age=31536000, immutable/);
+  assert.match(
+    res.headers.get('vercel-cdn-cache-control'),
+    /max-age=31536000, immutable/
+  );
+  assert.deepEqual(res.body, Buffer.from('optimized-webp-data'));
+  assert.equal(sharpCalls.length, 1);
+  assert.equal(sharpCalls[0].ops[0].op, 'rotate');
+  assert.equal(sharpCalls[0].ops[1].op, 'resize');
+  assert.equal(sharpCalls[0].ops[1].width, 2048);
+  assert.equal(sharpCalls[0].ops[1].withoutEnlargement, true);
+  assert.equal(sharpCalls[0].ops[2].op, 'webp');
+});
+
+test('GET /media maps missing R2 originals to non-cacheable 404 responses', async () => {
+  sentCommands.length = 0;
+  sendImplementation = async () => {
+    const err = new Error('missing');
+    err.name = 'NoSuchKey';
+    throw err;
+  };
+
+  const res = createResponse();
+  await routes.get('/media')({
+    query: { key: 'gallery/missing.jpg', w: '960' },
+  }, res);
+
+  assert.equal(res.statusCode, 404);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
 });

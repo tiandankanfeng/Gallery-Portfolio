@@ -320,7 +320,7 @@ document.addEventListener('DOMContentLoaded', () => {
             heroMedia.style.backgroundPosition = 'center 52%';
         }
 
-        const heroSrc = connectionProfile.saveData || connectionProfile.slow
+        const heroSrc = connectionProfile.saveData
             ? (item.thumbnail || item.original)
             : (item.original || item.thumbnail);
 

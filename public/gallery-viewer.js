@@ -437,12 +437,22 @@ export class GalleryViewer {
 
         this.photoWrap.style.opacity = '0';
         requestAnimationFrame(() => {
-            const to = this.image.getBoundingClientRect();
-            if (!this.active || to.width < 20 || to.height < 20) {
+            const box = this.image.getBoundingClientRect();
+            if (!this.active || box.width < 20 || box.height < 20) {
                 this.cleanupFlipGhost();
                 this.dialog.classList.add('is-ambient-ready');
                 return;
             }
+            const item = this.items[this.currentIndex];
+            const ratio = (item?.width > 0 && item?.height > 0)
+                ? item.width / item.height
+                : (from.width / from.height);
+            const boxRatio = box.width / box.height;
+            const targetW = ratio > boxRatio ? box.width : box.height * ratio;
+            const targetH = ratio > boxRatio ? box.width / ratio : box.height;
+            const targetLeft = box.left + (box.width - targetW) / 2;
+            const targetTop = box.top + (box.height - targetH) / 2;
+
             const ghost = document.createElement('img');
             ghost.src = previewSource;
             ghost.alt = '';
@@ -455,10 +465,10 @@ export class GalleryViewer {
             this.activeGhost = ghost;
             void ghost.offsetWidth;
 
-            ghost.style.left = `${to.left}px`;
-            ghost.style.top = `${to.top}px`;
-            ghost.style.width = `${to.width}px`;
-            ghost.style.height = `${to.height}px`;
+            ghost.style.left = `${targetLeft}px`;
+            ghost.style.top = `${targetTop}px`;
+            ghost.style.width = `${targetW}px`;
+            ghost.style.height = `${targetH}px`;
             ghost.style.borderRadius = '2px';
             this.dialog.classList.add('is-ambient-ready');
 

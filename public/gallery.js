@@ -1,9 +1,9 @@
 import {
+    fetchJsonResponse,
     getConnectionProfile,
     getGalleryItemId,
     getGalleryItemLabel,
     getItemSrcset,
-    fetchJsonResponse,
     loadImageSource,
     normalizeGalleryItem,
 } from './gallery-data.js';
@@ -23,13 +23,48 @@ document.addEventListener('DOMContentLoaded', () => {
     const retryButton = document.getElementById('retry-load');
     const sentinel = document.getElementById('gallery-sentinel');
     const header = document.querySelector('header');
+
+    // Darkroom Hero & Shelf nodes
+    const heroImg = document.getElementById('hero-img');
+    const heroMedia = document.getElementById('hero-media');
+    const heroKickerText = document.getElementById('hero-kicker-text');
+    const heroTitle = document.getElementById('hero-title');
+    const heroDesc = document.getElementById('hero-desc');
+    const heroExif = document.getElementById('hero-exif');
+    const heroPalette = document.getElementById('hero-palette');
+    const btnOpenHero = document.getElementById('btn-open-hero');
+    const btnHeroNext = document.getElementById('btn-hero-next');
+    const btnSerendipity = document.getElementById('btn-serendipity');
+    const btnSlideshow = document.getElementById('btn-slideshow');
+    const filmTabsEl = document.getElementById('film-tabs');
+    const shelfMetaEl = document.getElementById('shelf-meta');
+    const toastEl = document.getElementById('darkroom-toast');
+
+    // Lightbox modal nodes
     const modal = document.getElementById('myModal');
     const modalImage = document.getElementById('img01');
+    const modalPhotoWrap = document.getElementById('modal-photo-wrap');
+    const modalAmbientImg = document.getElementById('modal-ambient-img');
+    const slideshowBar = document.getElementById('slideshow-bar');
     const exifInfo = document.getElementById('exif-info');
+    const exifGrid = document.getElementById('exif-grid');
     const closeButton = modal?.querySelector('.close');
     const previousButton = document.getElementById('modal-previous');
     const nextButton = document.getElementById('modal-next');
+    const zoomButton = document.getElementById('modal-zoom-btn');
+    const zoomLabel = document.getElementById('modal-zoom-label');
+    const playButton = document.getElementById('modal-play-btn');
+    const playLabel = document.getElementById('modal-play-label');
+    const infoButton = document.getElementById('modal-info-btn');
     const modalCounter = document.getElementById('modal-counter');
+    const modalFilmBadge = document.getElementById('modal-film-badge');
+    const modalDateTop = document.getElementById('modal-date-top');
+    const modalDateLine = document.getElementById('modal-date-line');
+    const modalBarTitle = document.getElementById('modal-bar-title');
+    const modalBarMeta = document.getElementById('modal-bar-meta');
+    const modalFilmstrip = document.getElementById('modal-filmstrip');
+    const modalPaletteSection = document.getElementById('modal-palette-section');
+    const modalPalette = document.getElementById('modal-palette');
     const modalTitle = document.getElementById('modal-photo-title');
     const modalCaption = document.getElementById('modal-caption');
     const modalLoadStatus = document.getElementById('modal-load-status');
@@ -89,18 +124,54 @@ document.addEventListener('DOMContentLoaded', () => {
     let autoLoadSuspended = false;
     let connectionProfile = getConnectionProfile();
 
+    // Darkroom UI state
+    let activeFilmFilter = '全部';
+    let activeViewMode = 'masonry';
+    let heroCandidates = [];
+    let heroCursor = 0;
+    let currentHeroItemIndex = -1;
+    let toastTimer = 0;
+
+    function showToast(message) {
+        if (!toastEl || !message) return;
+        toastEl.textContent = message;
+        toastEl.classList.add('is-show');
+        window.clearTimeout(toastTimer);
+        toastTimer = window.setTimeout(() => {
+            toastEl.classList.remove('is-show');
+        }, 1900);
+    }
+
     const viewer = new GalleryViewer({
         dialog: modal,
         image: modalImage,
+        photoWrap: modalPhotoWrap,
+        ambientImage: modalAmbientImg,
+        slideshowBar,
         closeButton,
         previousButton,
         nextButton,
+        zoomButton,
+        zoomLabel,
+        playButton,
+        playLabel,
+        infoButton,
         counter: modalCounter,
+        filmBadge: modalFilmBadge,
+        dateTop: modalDateTop,
+        dateLine: modalDateLine,
+        barTitle: modalBarTitle,
+        barMeta: modalBarMeta,
+        filmstrip: modalFilmstrip,
+        paletteSection: modalPaletteSection,
+        paletteContainer: modalPalette,
+        exifGrid,
         title: modalTitle,
         caption: modalCaption,
         loadStatus: modalLoadStatus,
         exifInfo,
         stage: modalStage,
+        onToast: showToast,
         getPreviewSource(index) {
             const record = imageRecords[index];
             return record?.image?.currentSrc
@@ -129,7 +200,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function updateLayout({ force = false, preserveAnchor = false } = {}) {
-        const layout = getLayout(window.innerWidth);
+        const viewportWidth = Math.min(
+            window.innerWidth || Infinity,
+            document.documentElement.clientWidth || Infinity
+        );
+        const layout = getLayout(viewportWidth);
         imagesPerLoad = Math.min(layout.batchSize, connectionProfile.batchCap);
         const columnsChanged = layout.columns !== columnCount;
         columnCount = layout.columns;
@@ -171,6 +246,186 @@ document.addEventListener('DOMContentLoaded', () => {
         if (retryButton) {
             retryButton.hidden = state !== 'fatal';
         }
+    }
+
+    /* Darkroom Hero */
+    function computeHeroCandidates() {
+        const featured = [];
+        const photography = [];
+        const all = [];
+        imageUrls.forEach((item, index) => {
+            all.push(index);
+            if (item.featured) featured.push(index);
+            if (!item.isClutter) photography.push(index);
+        });
+        if (featured.length > 0) {
+            return featured.sort((a, b) => (
+                imageUrls[a].featuredRank - imageUrls[b].featuredRank || a - b
+            ));
+        }
+        if (photography.length > 0) return photography;
+        return all;
+    }
+
+    function renderHeroByIndex(itemIndex) {
+        const item = imageUrls[itemIndex];
+        if (!item || !heroImg) return;
+        currentHeroItemIndex = itemIndex;
+        const label = item.title || '暗房精选瞬间';
+        const kickerParts = ['精选封面', item.dateLabel, item.film].filter(Boolean);
+        if (heroKickerText) {
+            heroKickerText.textContent = kickerParts.join(' · ') || '暗房胶片馆 · 精选瞬间';
+        }
+        if (heroTitle) heroTitle.textContent = label;
+        if (heroDesc) {
+            heroDesc.textContent = item.caption
+                || (item.city
+                    ? `${item.city} · 按下快门的那一刻，光影在暗房里重新显影。`
+                    : '每一帧胶片、每一次黄昏与蓝调时刻，都在暗房的安静光影里重新显影。');
+        }
+
+        if (heroExif) {
+            const exifParts = [
+                item.camera || item.exif?.Model,
+                item.exif?.focal,
+                item.exif?.aperture,
+                item.exif?.shutter,
+                item.exif?.iso ? `ISO ${item.exif.iso}` : '',
+            ].filter(Boolean);
+            if (exifParts.length > 0) {
+                heroExif.hidden = false;
+                heroExif.replaceChildren(...exifParts.map((part) => {
+                    const span = document.createElement('span');
+                    span.textContent = part;
+                    return span;
+                }));
+            } else {
+                heroExif.hidden = true;
+            }
+        }
+
+        if (heroPalette) {
+            heroPalette.replaceChildren(...(item.palette || []).map((hex) => {
+                const dot = document.createElement('span');
+                dot.className = 'swatch-dot';
+                dot.style.background = hex;
+                dot.title = hex;
+                return dot;
+            }));
+        }
+
+        if (heroMedia && item.lqip) {
+            heroMedia.style.backgroundImage = `url("${item.lqip}")`;
+            heroMedia.style.backgroundSize = 'cover';
+            heroMedia.style.backgroundPosition = 'center 52%';
+        }
+
+        const heroSrc = connectionProfile.saveData || connectionProfile.slow
+            ? (item.thumbnail || item.original)
+            : (item.original || item.thumbnail);
+
+        heroImg.classList.remove('is-ready');
+        heroImg.alt = item.alt || label;
+        heroImg.onload = () => heroImg.classList.add('is-ready');
+        heroImg.onerror = () => {
+            if (heroImg.src !== item.thumbnail && item.thumbnail) {
+                heroImg.src = item.thumbnail;
+            }
+        };
+        heroImg.src = heroSrc;
+        if (heroImg.complete && heroImg.naturalWidth > 0) {
+            heroImg.classList.add('is-ready');
+        }
+
+        if (btnOpenHero) btnOpenHero.disabled = false;
+        if (btnHeroNext) btnHeroNext.disabled = heroCandidates.length <= 1;
+    }
+
+    function syncHeroCandidates() {
+        heroCandidates = computeHeroCandidates();
+        if (heroCandidates.length === 0) {
+            currentHeroItemIndex = -1;
+            if (btnOpenHero) btnOpenHero.disabled = true;
+            if (btnHeroNext) btnHeroNext.disabled = true;
+            return;
+        }
+        if (currentHeroItemIndex < 0 || !imageUrls[currentHeroItemIndex]) {
+            heroCursor = 0;
+            renderHeroByIndex(heroCandidates[0]);
+        } else if (btnHeroNext) {
+            btnHeroNext.disabled = heroCandidates.length <= 1;
+        }
+    }
+
+    /* Film Stock Filter Shelf */
+    function renderFilmShelf() {
+        if (!filmTabsEl || !shelfMetaEl) return;
+        const counts = new Map();
+        imageUrls.forEach((item) => {
+            if (item.film) {
+                counts.set(item.film, (counts.get(item.film) || 0) + 1);
+            }
+        });
+
+        const categories = [...counts.entries()]
+            .sort((a, b) => {
+                if (a[0] === '随手存') return 1;
+                if (b[0] === '随手存') return -1;
+                return b[1] - a[1];
+            });
+
+        if (!counts.has(activeFilmFilter) && activeFilmFilter !== '全部') {
+            activeFilmFilter = '全部';
+        }
+
+        const tabs = [['全部', imageUrls.length], ...categories];
+        const fragment = document.createDocumentFragment();
+        tabs.forEach(([label, count]) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.role = 'tab';
+            btn.className = `film-tab${label === activeFilmFilter ? ' is-active' : ''}`;
+            btn.dataset.film = label;
+            btn.setAttribute('aria-selected', String(label === activeFilmFilter));
+            btn.append(document.createTextNode(label));
+            const countEl = document.createElement('span');
+            countEl.className = 'count tabular';
+            countEl.textContent = `${count}${catalogNextCursor && label === '全部' ? '+' : ''}`;
+            btn.appendChild(countEl);
+            fragment.appendChild(btn);
+        });
+        filmTabsEl.replaceChildren(fragment);
+
+        const visibleCount = activeFilmFilter === '全部'
+            ? imageUrls.length
+            : (counts.get(activeFilmFilter) || 0);
+        const suffix = catalogNextCursor && activeFilmFilter === '全部' ? '+' : '';
+        shelfMetaEl.textContent = categories.length > 0
+            ? `${visibleCount}${suffix} 个瞬间 · ${activeFilmFilter === '全部' ? `${categories.length} 组胶卷与分类` : `${activeFilmFilter} 专卷`}`
+            : `${visibleCount}${suffix} 个瞬间`;
+    }
+
+    function applyFilmFilter() {
+        imageRecords.forEach((record) => {
+            if (!record?.wrapper) return;
+            const matches = activeFilmFilter === '全部'
+                || record.item.film === activeFilmFilter;
+            record.hiddenByFilter = !matches;
+            record.wrapper.classList.toggle('is-filtered-out', !matches);
+        });
+        renderFilmShelf();
+        masonry.layoutNow();
+    }
+
+    function setViewMode(mode) {
+        activeViewMode = mode === 'contact' ? 'contact' : 'masonry';
+        document.body.dataset.view = activeViewMode;
+        document.querySelectorAll('.seg-btn[data-view]').forEach((btn) => {
+            const isActive = btn.dataset.view === activeViewMode;
+            btn.classList.toggle('is-active', isActive);
+            btn.setAttribute('aria-selected', String(isActive));
+        });
+        masonry.setMode(activeViewMode);
     }
 
     function updateLoadMoreButton() {
@@ -295,6 +550,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 catalogTruncated = true;
             }
             viewer.setItems(imageUrls);
+            syncHeroCandidates();
+            renderFilmShelf();
             updateLoadMoreButton();
             return addedItems;
         })();
@@ -438,12 +695,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function createImageRecord(item, index, generation) {
         const wrapper = document.createElement('button');
+        const mediaBox = document.createElement('div');
         const image = document.createElement('img');
         const label = getGalleryItemLabel(item, index);
         const knownRatio = item.width > 0 && item.height > 0
             ? item.width / item.height
             : 1;
         const controller = new AbortController();
+        const matchesFilter = activeFilmFilter === '全部' || item.film === activeFilmFilter;
         const record = {
             index,
             item,
@@ -451,16 +710,48 @@ document.addEventListener('DOMContentLoaded', () => {
             image,
             status: 'loading',
             columnIndex: -1,
+            hiddenByFilter: !matchesFilter,
             controller,
             generation,
         };
 
         wrapper.type = 'button';
-        wrapper.className = 'gallery-item is-loading';
+        wrapper.className = `gallery-item is-loading${matchesFilter ? '' : ' is-filtered-out'}`;
         wrapper.disabled = true;
         wrapper.style.aspectRatio = String(knownRatio);
         wrapper.setAttribute('aria-label', `查看${label}`);
+        if (item.palette?.length >= 2) {
+            wrapper.style.background = `linear-gradient(155deg, ${item.palette[0]}, ${item.palette[2] || item.palette[1]})`;
+        }
 
+        // 35mm Contact Sheet sprocket header (shown in Contact Sheet mode)
+        const sprockets = document.createElement('div');
+        sprockets.className = 'card-sprockets tabular';
+        sprockets.setAttribute('aria-hidden', 'true');
+        const frameNo = document.createElement('span');
+        frameNo.textContent = `${String(index + 1).padStart(2, '0')}A`;
+        const holes = document.createElement('div');
+        holes.className = 'sprocket-holes';
+        for (let h = 0; h < 5; h += 1) {
+            holes.appendChild(document.createElement('span'));
+        }
+        const filmCode = document.createElement('span');
+        filmCode.textContent = item.film || '35MM';
+        sprockets.append(frameNo, holes, filmCode);
+
+        // Media box (optional LQIP emulsion layer + crisp photo + hover darkroom veil)
+        mediaBox.className = 'card-media-box';
+
+        if (item.lqip) {
+            const lqipImg = document.createElement('img');
+            lqipImg.className = 'card-lqip';
+            lqipImg.src = item.lqip;
+            lqipImg.alt = '';
+            lqipImg.setAttribute('aria-hidden', 'true');
+            mediaBox.appendChild(lqipImg);
+        }
+
+        image.className = 'card-photo';
         image.alt = item.alt || label;
         if (item.width > 0 && item.height > 0) {
             image.width = item.width;
@@ -475,9 +766,67 @@ document.addEventListener('DOMContentLoaded', () => {
         if (srcset) {
             image.srcset = srcset;
         }
+        mediaBox.appendChild(image);
 
-        wrapper.appendChild(image);
-        wrapper.addEventListener('click', () => viewer.open(index, wrapper));
+        // Desktop Masonry Hover Veil
+        const veil = document.createElement('div');
+        veil.className = 'card-hover-veil';
+        veil.setAttribute('aria-hidden', 'true');
+        const veilCopy = document.createElement('div');
+        veilCopy.className = 'card-hover-copy';
+        const veilTitle = document.createElement('div');
+        veilTitle.className = 'card-hover-title';
+        veilTitle.textContent = label;
+        veilCopy.appendChild(veilTitle);
+        const subText = [item.dateLabel, item.city].filter(Boolean).join(' · ');
+        if (subText) {
+            const veilSub = document.createElement('div');
+            veilSub.className = 'card-hover-sub tabular';
+            veilSub.textContent = subText;
+            veilCopy.appendChild(veilSub);
+        }
+        veil.appendChild(veilCopy);
+        if (item.film) {
+            const tag = document.createElement('span');
+            tag.className = 'card-film-tag';
+            tag.textContent = item.film;
+            veil.appendChild(tag);
+        }
+        mediaBox.appendChild(veil);
+
+        // 35mm Contact Sheet Footer
+        const sheetFoot = document.createElement('div');
+        sheetFoot.className = 'card-sheet-foot';
+        sheetFoot.setAttribute('aria-hidden', 'true');
+        const sheetTop = document.createElement('div');
+        sheetTop.className = 'sheet-foot-top';
+        const sheetTitle = document.createElement('span');
+        sheetTitle.className = 'sheet-title';
+        sheetTitle.textContent = label;
+        const sheetDate = document.createElement('span');
+        sheetDate.className = 'sheet-date tabular';
+        sheetDate.textContent = item.dateLabel ? item.dateLabel.slice(0, 10) : `#${String(index + 1).padStart(2, '0')}`;
+        sheetTop.append(sheetTitle, sheetDate);
+        sheetFoot.appendChild(sheetTop);
+        const sheetMeta = document.createElement('div');
+        sheetMeta.className = 'sheet-meta-line tabular';
+        const exposureRecipe = [
+            item.exif?.focal,
+            item.exif?.aperture,
+            item.exif?.shutter,
+            item.exif?.iso ? `ISO ${item.exif.iso}` : '',
+        ].filter(Boolean).join(' · ');
+        sheetMeta.textContent = exposureRecipe
+            || [item.city, item.camera || item.exif?.Model].filter(Boolean).join(' · ')
+            || item.film
+            || '暗房底片';
+        sheetFoot.appendChild(sheetMeta);
+
+        wrapper.append(sprockets, mediaBox, sheetFoot);
+        wrapper.addEventListener('click', (event) => {
+            const modality = event.detail === 0 ? 'keyboard' : 'pointer';
+            viewer.open(index, wrapper, { inputModality: modality });
+        });
 
         imageRecords[index] = record;
         masonry.add(record);
@@ -517,6 +866,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 record.status = 'loaded';
                 wrapper.classList.remove('is-loading');
+                wrapper.classList.add('is-loaded');
                 wrapper.disabled = false;
                 image.classList.add('loaded');
                 if (
@@ -644,6 +994,9 @@ document.addEventListener('DOMContentLoaded', () => {
         });
         imageUrls = [];
         imageRecords = [];
+        heroCandidates = [];
+        currentHeroItemIndex = -1;
+        activeFilmFilter = '全部';
         viewer.setItems([]);
         currentIndex = 0;
         successfulImages = 0;
@@ -667,7 +1020,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const { signal } = dataController;
 
         resetGallery();
-        setLoadingCopy('正在整理照片…');
+        setLoadingCopy('正在显影照片…');
         setViewState('loading');
 
         try {
@@ -717,6 +1070,9 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             viewer.setItems(imageUrls);
+            syncHeroCandidates();
+            renderFilmShelf();
+
             if (imageUrls.length === 0) {
                 updateLoadMoreButton();
                 if (catalogNextCursor) {
@@ -801,6 +1157,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function updateHeaderForScroll() {
         scrollFrame = 0;
         const currentScrollY = Math.max(0, window.scrollY);
+        header?.classList.toggle('is-solid', currentScrollY > 96);
 
         if (currentScrollY === 0 || header?.contains(document.activeElement)) {
             accumulatedScroll = 0;
@@ -819,8 +1176,51 @@ document.addEventListener('DOMContentLoaded', () => {
         lastScrollY = currentScrollY;
     }
 
+    /* Darkroom Event Bindings */
+    document.querySelectorAll('.seg-btn[data-view]').forEach((btn) => {
+        btn.addEventListener('click', () => setViewMode(btn.dataset.view));
+    });
+
+    filmTabsEl?.addEventListener('click', (event) => {
+        const tab = event.target.closest('.film-tab[data-film]');
+        if (!tab) return;
+        activeFilmFilter = tab.dataset.film;
+        applyFilmFilter();
+    });
+
+    const openHero = () => {
+        if (currentHeroItemIndex >= 0 && imageUrls[currentHeroItemIndex]) {
+            viewer.open(currentHeroItemIndex, heroImg, { inputModality: 'pointer' });
+        }
+    };
+    btnOpenHero?.addEventListener('click', openHero);
+    heroMedia?.addEventListener('click', openHero);
+
+    btnHeroNext?.addEventListener('click', () => {
+        if (heroCandidates.length <= 1) return;
+        heroCursor = (heroCursor + 1) % heroCandidates.length;
+        renderHeroByIndex(heroCandidates[heroCursor]);
+    });
+
+    btnSerendipity?.addEventListener('click', () => {
+        if (imageUrls.length === 0) return;
+        const pool = heroCandidates.length > 0
+            ? heroCandidates
+            : imageUrls.map((_, i) => i);
+        const pick = pool[Math.floor(Math.random() * pool.length)];
+        viewer.open(pick, null, { inputModality: 'pointer' });
+        showToast(`随机漫游 · ${getGalleryItemLabel(imageUrls[pick], pick)}`);
+    });
+
+    btnSlideshow?.addEventListener('click', () => {
+        if (imageUrls.length === 0) return;
+        const start = currentHeroItemIndex >= 0 ? currentHeroItemIndex : 0;
+        viewer.open(start, null, { inputModality: 'pointer', autoPlay: true });
+    });
+
     loadMoreButton.addEventListener('click', () => loadNextImages('manual'));
     retryButton?.addEventListener('click', loadGalleryData);
+
     window.addEventListener('resize', () => {
         if (resizeFrame) {
             return;
@@ -835,6 +1235,19 @@ document.addEventListener('DOMContentLoaded', () => {
             });
         });
     }, { passive: true });
+
+    if ('ResizeObserver' in window) {
+        let lastObservedWidth = Math.round(galleryElement.clientWidth);
+        const galleryObserver = new ResizeObserver(() => {
+            const nextWidth = Math.round(galleryElement.clientWidth);
+            if (nextWidth > 0 && nextWidth !== lastObservedWidth) {
+                lastObservedWidth = nextWidth;
+                updateLayout({ preserveAnchor: window.scrollY > 0 });
+            }
+        });
+        galleryObserver.observe(galleryElement);
+    }
+
     window.addEventListener('scroll', () => {
         if (autoLoadSuspended) {
             lastScrollY = Math.max(0, window.scrollY);
@@ -844,6 +1257,7 @@ document.addEventListener('DOMContentLoaded', () => {
             scrollFrame = requestAnimationFrame(updateHeaderForScroll);
         }
     }, { passive: true });
+
     header?.addEventListener('focusin', () => {
         headerHidden = false;
         accumulatedScroll = 0;

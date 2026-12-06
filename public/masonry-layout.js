@@ -24,11 +24,33 @@ export class MasonryLayout {
         this.container = container;
         this.records = [];
         this.columnCount = 1;
+        this.mode = 'masonry';
         this.frame = 0;
     }
 
     setColumnCount(columnCount) {
         this.columnCount = Math.max(1, columnCount);
+    }
+
+    setMode(mode) {
+        const nextMode = mode === 'contact' ? 'contact' : 'masonry';
+        if (this.mode === nextMode) {
+            return;
+        }
+        this.mode = nextMode;
+        if (nextMode === 'contact') {
+            this.container.style.removeProperty('height');
+            this.records.forEach((record) => {
+                if (record.wrapper) {
+                    record.wrapper.style.removeProperty('width');
+                    record.wrapper.style.removeProperty('height');
+                    record.wrapper.style.removeProperty('transform');
+                    record.wrapper.classList.add('is-positioned');
+                }
+            });
+        } else {
+            this.layoutNow();
+        }
     }
 
     clear() {
@@ -64,6 +86,7 @@ export class MasonryLayout {
         const candidates = this.records
             .filter((record) => (
                 record.status !== 'failed'
+                && !record.hiddenByFilter
                 && record.wrapper.isConnected
             ))
             .map((record) => {
@@ -119,6 +142,16 @@ export class MasonryLayout {
     }
 
     layoutNow({ preserveAnchor = false } = {}) {
+        if (this.mode === 'contact') {
+            this.container.style.removeProperty('height');
+            this.records.forEach((record) => {
+                if (record.status !== 'failed' && record.wrapper.isConnected) {
+                    record.wrapper.classList.add('is-positioned');
+                }
+            });
+            return;
+        }
+
         const anchor = preserveAnchor ? this.captureAnchor() : null;
         const styles = getComputedStyle(this.container);
         const paddingLeft = Number.parseFloat(styles.paddingLeft) || 0;
@@ -136,32 +169,34 @@ export class MasonryLayout {
         );
         const columnHeights = Array(this.columnCount).fill(0);
 
-        this.records
+        const activeRecords = this.records
             .filter((record) => (
                 record.status !== 'failed'
+                && !record.hiddenByFilter
                 && record.wrapper.isConnected
             ))
-            .sort((a, b) => a.index - b.index)
-            .forEach((record) => {
-                const columnIndex = getMinimumIndex(columnHeights);
-                const ratio = getRecordRatio(record);
-                const itemHeight = itemWidth / ratio;
-                const x = paddingLeft + columnIndex * (itemWidth + gap);
-                const y = paddingTop + columnHeights[columnIndex];
+            .sort((a, b) => a.index - b.index);
 
-                record.columnIndex = columnIndex;
-                record.wrapper.style.width = `${itemWidth}px`;
-                record.wrapper.style.height = `${itemHeight}px`;
-                record.wrapper.style.aspectRatio = String(ratio);
-                record.wrapper.style.transform = `translate3d(${x}px, ${y}px, 0)`;
-                record.wrapper.classList.add('is-positioned');
-                record.image.sizes = `${Math.ceil(itemWidth)}px`;
-                columnHeights[columnIndex] += itemHeight + gap;
-            });
+        activeRecords.forEach((record) => {
+            const columnIndex = getMinimumIndex(columnHeights);
+            const ratio = getRecordRatio(record);
+            const itemHeight = itemWidth / ratio;
+            const x = paddingLeft + columnIndex * (itemWidth + gap);
+            const y = paddingTop + columnHeights[columnIndex];
 
-        const contentHeight = Math.max(0, ...columnHeights) - (
-            this.records.length > 0 ? gap : 0
-        );
+            record.columnIndex = columnIndex;
+            record.wrapper.style.width = `${itemWidth}px`;
+            record.wrapper.style.height = `${itemHeight}px`;
+            record.wrapper.style.aspectRatio = String(ratio);
+            record.wrapper.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+            record.wrapper.classList.add('is-positioned');
+            record.image.sizes = `${Math.ceil(itemWidth)}px`;
+            columnHeights[columnIndex] += itemHeight + gap;
+        });
+
+        const contentHeight = activeRecords.length > 0
+            ? Math.max(0, ...columnHeights) - gap
+            : 0;
         this.container.style.height = `${
             Math.max(0, paddingTop + contentHeight + paddingBottom)
         }px`;

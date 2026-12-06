@@ -15,23 +15,16 @@ Gallery-Portfolio
     </a>
 </p>
 
-**Gallery-Portfolio** 是一个简单的 **摄影作品展示站**，你只需要将图片存放在免费的 **Cloudflare R2** 上（或其他支持 **AWS S3** 的对象存储），即可在这里展现你的精选图片。在这里你可以通过 **瀑布流** 的形式浏览图片，也可以 **点开大图**，查看光圈 / 快门 / ISO 等 **EXIF** 信息。网站基于 Node.js，采用照片优先的 **响应式设计**，支持 **日夜间模式**、键盘操作和移动端安全区。
-
-<a href="https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%linyuxuanlin%2FGallery-Portfolio&env=R2_ACCESS_KEY_ID,R2_SECRET_ACCESS_KEY,R2_BUCKET_NAME,R2_ENDPOINT,R2_REGION,R2_IMAGE_BASE_URL,R2_IMAGE_DIR"><img src="https://vercel.com/button" alt="Deploy with Vercel"/></a>
+**Gallery-Portfolio（暗房胶片馆 · Darkroom Vault）** 是一个专注于收藏人生光影、胶片与惊艳瞬间的响应式摄影画廊。你只需要将照片存放在 **Cloudflare R2**（或其他兼容 **AWS S3** 的对象存储）上，即可获得电影感暗房封面、35mm 接触印相底片墙、胶片专卷筛选、动态环境光暗房看图器与自动化策展能力。
 
 ## 功能特性
 
-- 保持源码阅读顺序的精确瀑布流布局，缩放和横竖屏切换时保留当前浏览位置
-- 支持 Cloudflare R2 或其他兼容 AWS S3 存储
-- 响应式设计，根据屏幕宽度自适应 1 至 6 列，并兼容移动端安全区
-- 自动复用 `preview` 目录中的预览图，缺失时回退原图
-- 图片目录采用游标分页，媒体按批次和有限并发加载，划到底渐进读取下一页
-- 根据 Save-Data 和网络质量自动调整批量、并发、预取和自动加载策略
-- 连续 Viewer 支持上一张 / 下一张、键盘方向键、触摸滑动、URL 深链接和浏览器历史
-- 拍摄信息按需加载，原图失败时保留可用预览图
-- 支持日夜间模式、完整焦点循环和减少动态效果
-- 图片清单与 EXIF 响应支持 Vercel CDN 缓存
-- 提供可选 gallery manifest，用于稳定比例、响应式图片和策展信息
+- **暗房与暖纸双模式**：默认暖炭暗房电影美学，支持一键切换暖棉纸浅色画册并持久化偏好
+- **双视图浏览**：保持源码顺序的零跳动瀑布流（带视口锚点恢复）+ **35mm 接触印相底片墙**（带齿孔与帧号）
+- **胶片专卷智能识别**：零配置自动识别 Dazz Cam 胶片模拟（`135 NE` / `FXN R` / `GRD R` / `CCD R` / `FQS` / `DQS` 等）、相机原片与时间戳
+- **暗房沉浸看图器**：支持 FLIP 空间展开、动态环境光晕染、双击/滚轮缩放与平移、跟手左右滑动与下拉关闭、底部胶片缩略图带、自动放映（`Space`）、纯净模式（`H`）、完整器材配方与可复制 5 色板（`I`）
+- **路线 A 一键策展与隐私审计**：`npm run curate` 自动按拍摄时间倒序生成 `data/gallery-manifest.json`，内嵌宽高/LQIP/色板/完整 EXIF，并自动排查公网原图中的精确 GPS 坐标；`/exif` 接口默认不向前端转发 GPS
+- **高性能与强兼容**：支持 `.jpg/.jpeg/.png/.gif/.webp/.avif`，内置 manifest 毫秒级分页与游标校验、弱网/Save-Data 自动降级、URL 深链接与浏览器历史同步、完整焦点循环与 `prefers-reduced-motion`
 - 支持 [本地运行](#本地运行) ，也支持 [部署到 Vercel](#部署到-vercel)
 
 ## 本地运行

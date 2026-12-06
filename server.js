@@ -39,9 +39,41 @@ const IMAGE_BASE_URL = (process.env.R2_IMAGE_BASE_URL || '').replace(/\/+$/, '')
 const IMAGE_DIR = normalizeImageDir(process.env.R2_IMAGE_DIR);
 const IMAGE_PREFIX = IMAGE_DIR ? `${IMAGE_DIR}/` : '';
 const PREVIEW_PREFIX = `${IMAGE_PREFIX}preview/`;
+const MANIFEST_KEY = normalizeImageDir(process.env.R2_MANIFEST_KEY)
+  || `${IMAGE_PREFIX}gallery-manifest.json`;
+const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
 
-const validImageExtensions = new Set(['.jpg', '.jpeg', '.png', '.gif']);
+const validImageExtensions = new Set([
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.gif',
+  '.webp',
+  '.avif',
+]);
 const exifImageExtensions = new Set(['.jpg', '.jpeg']);
+
+function loadBundledManifest() {
+  if (process.env.NODE_ENV === 'test' || process.env.DISABLE_BUNDLED_MANIFEST === 'true') {
+    return null;
+  }
+  try {
+    // Static require ensures Vercel @vercel/node bundles the manifest with server.js.
+    const raw = require('./data/gallery-manifest.json');
+    const items = Array.isArray(raw) ? raw : (Array.isArray(raw?.items) ? raw.items : []);
+    if (items.length === 0) {
+      return null;
+    }
+    return {
+      ...(raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}),
+      items,
+    };
+  } catch {
+    return null;
+  }
+}
+
+const bundledManifest = loadBundledManifest();
 
 const s3Client = new S3Client({
   region: process.env.R2_REGION || 'auto',
@@ -566,14 +598,56 @@ async function getObjectBuffer(key, options = {}) {
   }
 }
 
+function normalizeExifText(value) {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const cleaned = value.replace(/\0/g, '').trim();
+  return cleaned || undefined;
+}
+
 function parseExifData(imageBuffer) {
   const parser = exifParser.create(imageBuffer);
-  const exifData = parser.parse().tags || {};
-  return {
+  const parsed = parser.parse();
+  const exifData = parsed.tags || {};
+  const result = {
     FNumber: exifData.FNumber,
     ExposureTime: exifData.ExposureTime,
     ISO: exifData.ISO,
   };
+
+  // Never forward GPS coordinates or device serial numbers to public clients.
+  const make = normalizeExifText(exifData.Make);
+  const model = normalizeExifText(exifData.Model);
+  const lensModel = normalizeExifText(exifData.LensModel);
+  if (make) result.Make = make;
+  if (model) result.Model = model;
+  if (lensModel) result.LensModel = lensModel;
+  if (Number.isFinite(exifData.FocalLength) && exifData.FocalLength > 0) {
+    result.FocalLength = exifData.FocalLength;
+  }
+  if (
+    Number.isFinite(exifData.FocalLengthIn35mmFormat)
+    && exifData.FocalLengthIn35mmFormat > 0
+  ) {
+    result.FocalLengthIn35mmFormat = exifData.FocalLengthIn35mmFormat;
+  }
+  const rawTimestamp = exifData.DateTimeOriginal || exifData.CreateDate;
+  if (Number.isFinite(rawTimestamp) && rawTimestamp > 0) {
+    result.DateTimeOriginal = rawTimestamp;
+  }
+  if (
+    parsed.imageSize
+    && Number.isFinite(parsed.imageSize.width)
+    && Number.isFinite(parsed.imageSize.height)
+    && parsed.imageSize.width > 0
+    && parsed.imageSize.height > 0
+  ) {
+    result.ImageWidth = parsed.imageSize.width;
+    result.ImageHeight = parsed.imageSize.height;
+  }
+
+  return result;
 }
 
 async function getExifData(key) {
@@ -613,6 +687,47 @@ function sendRouteError(res, error, fallbackMessage) {
   res.status(statusCode).send(fallbackMessage);
 }
 
+function hydrateManifestItem(item) {
+  if (!IMAGE_BASE_URL || !item || typeof item.key !== 'string' || !item.key) {
+    return item;
+  }
+  const original = getPublicUrl(item.key);
+  const thumbnail = item.hasPreview === false
+    ? original
+    : getPublicUrl(getPreviewKey(item.key));
+  return {
+    ...item,
+    original,
+    thumbnail,
+  };
+}
+
+function listManifestPage(items, limit, continuationToken) {
+  let offset = 0;
+  if (continuationToken !== undefined) {
+    const match = /^manifest:(\d+)$/.exec(continuationToken);
+    if (!match) {
+      throw invalidPagination('Invalid cursor');
+    }
+    offset = Number(match[1]);
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > items.length) {
+      throw invalidPagination('Invalid cursor');
+    }
+  }
+
+  const pageItems = items
+    .slice(offset, offset + limit)
+    .map(hydrateManifestItem);
+  const nextOffset = offset + pageItems.length;
+  const hasMore = nextOffset < items.length;
+
+  return {
+    items: pageItems,
+    nextCursor: hasMore ? encodeImageCursor(`manifest:${nextOffset}`) : null,
+    truncated: hasMore,
+  };
+}
+
 app.use(express.static('public'));
 
 app.get('/images', async (req, res) => {
@@ -625,6 +740,25 @@ app.get('/images', async (req, res) => {
   }
 
   try {
+    if (bundledManifest && bundledManifest.items.length > 0) {
+      setPublicCacheHeaders(
+        res,
+        IMAGE_LIST_BROWSER_TTL,
+        IMAGE_LIST_CDN_TTL,
+        IMAGE_LIST_STALE_TTL
+      );
+      if (pagination) {
+        return res.json(
+          listManifestPage(
+            bundledManifest.items,
+            pagination.limit,
+            pagination.continuationToken
+          )
+        );
+      }
+      return res.json(bundledManifest.items.map(hydrateManifestItem));
+    }
+
     if (pagination) {
       const page = await listImagePage(
         pagination.limit,
@@ -687,6 +821,44 @@ app.get('/exif/:key', async (req, res) => {
   }
 });
 
+app.get('/manifest', async (req, res) => {
+  if (BUCKET_NAME && MANIFEST_KEY) {
+    try {
+      const buffer = await getObjectBuffer(MANIFEST_KEY, {
+        maxBytes: MAX_MANIFEST_BYTES,
+      });
+      const payload = JSON.parse(buffer.toString('utf8'));
+      setPublicCacheHeaders(
+        res,
+        IMAGE_LIST_BROWSER_TTL,
+        IMAGE_LIST_CDN_TTL,
+        IMAGE_LIST_STALE_TTL
+      );
+      return res.json(payload);
+    } catch (error) {
+      if (!isNotFoundError(error) && error?.code !== 'IMAGE_NOT_FOUND') {
+        return sendRouteError(res, error, 'Error loading gallery manifest');
+      }
+    }
+  }
+
+  if (bundledManifest) {
+    setPublicCacheHeaders(
+      res,
+      IMAGE_LIST_BROWSER_TTL,
+      IMAGE_LIST_CDN_TTL,
+      IMAGE_LIST_STALE_TTL
+    );
+    return res.json({
+      ...bundledManifest,
+      items: bundledManifest.items.map(hydrateManifestItem),
+    });
+  }
+
+  setPublicCacheHeaders(res, 60, 300, 600);
+  return res.status(404).send('Manifest not found');
+});
+
 app.get('/config', (req, res) => {
   setPublicCacheHeaders(
     res,
@@ -711,12 +883,14 @@ module.exports._test = {
   encodeImageCursor,
   getExifData,
   getPreviewKey,
+  hydrateManifestItem,
   isExifSupportedKey,
   isOriginalImageKey,
   isPreviewImageKey,
   isValidExifKey,
   listAllObjects,
   listImagePage,
+  listManifestPage,
   normalizeImageDir,
   parseImagePagination,
   parseExifData,

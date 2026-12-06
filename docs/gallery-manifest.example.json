@@ -1,16 +1,30 @@
 {
+  "generatedAt": "2026-12-06T00:00:00.000Z",
   "items": [
     {
-      "id": "replace-with-stable-photo-id",
-      "original": "https://images.example.com/gallery/photo-01.jpg",
-      "thumbnail": "https://images.example.com/gallery/preview/photo-01.jpg",
-      "width": 6000,
-      "height": 4000,
-      "title": "替换为真实作品标题",
-      "series": "替换为真实系列名称",
-      "year": "2026",
-      "caption": "替换为经过确认的作品说明",
-      "alt": "替换为对画面主体和必要语境的客观描述",
+      "id": "moment-20241209-182217",
+      "key": "blog/fxn-2024-12-09.jpg",
+      "original": "https://images.example.com/gallery/photo-01.webp",
+      "thumbnail": "https://images.example.com/gallery/preview/photo-01.webp",
+      "width": 4033,
+      "height": 3025,
+      "title": "蓝调泳池与椰林暖灯",
+      "story": "傍晚六点二十二的泳池水面像一块深蓝丝绒，暖黄灯光穿过椰影落下来。",
+      "film": "FXN R",
+      "city": "沙巴 · 亚庇",
+      "capturedAt": "2024-12-09T18:22:17",
+      "year": "2024",
+      "camera": "iPhone 13 Pro Max",
+      "featured": true,
+      "palette": ["#151412", "#514031", "#797370", "#9da3aa", "#b5cad6"],
+      "alt": "傍晚蓝调时刻的椰林泳池与暖色灯光倒影",
+      "exif": {
+        "Model": "iPhone 13 Pro Max",
+        "focal": "26mm",
+        "aperture": "f/1.5",
+        "shutter": "1/51s",
+        "iso": "400"
+      },
       "variants": [
         {
           "url": "https://images.example.com/gallery/variants/photo-01-640.webp",

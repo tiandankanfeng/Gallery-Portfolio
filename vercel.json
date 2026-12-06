@@ -25,6 +25,7 @@
       "continue": true
     },
     { "src": "/config", "dest": "/server.js" },
+    { "src": "/manifest", "dest": "/server.js" },
     { "src": "/images", "dest": "/server.js" },
     { "src": "/exif/(.*)", "dest": "/server.js" },
     { "src": "/(.*)", "dest": "/public/$1" }

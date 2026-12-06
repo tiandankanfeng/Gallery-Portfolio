@@ -1,6 +1,22 @@
 export const REQUEST_TIMEOUT_MS = 12_000;
 export const IMAGE_TIMEOUT_MS = 12_000;
 
+const FILM_PREFIX_MAP = [
+    [/^135ne\b/i, '135 NE'],
+    [/^fxn\b/i, 'FXN R'],
+    [/^grdr\b/i, 'GRD R'],
+    [/^ccdr\b/i, 'CCD R'],
+    [/^fqs\b/i, 'FQS'],
+    [/^dqs\b/i, 'DQS'],
+    [/^cpm35\b/i, 'CPM 35'],
+    [/^classic\b/i, 'Classic U'],
+    [/^inst\b/i, 'Inst C'],
+    [/^dclassic\b/i, 'D Classic'],
+    [/^dfun\b/i, 'D FunS'],
+    [/^nt16\b/i, 'NT16'],
+    [/^s67\b/i, 'S 67'],
+];
+
 function createAbortError(message = 'Request aborted') {
     return new DOMException(message, 'AbortError');
 }
@@ -83,6 +99,102 @@ export function getConnectionProfile(connection = navigator.connection) {
     };
 }
 
+function extractFilename(item) {
+    const source = typeof item?.key === 'string' && item.key
+        ? item.key
+        : (typeof item?.original === 'string' ? item.original : '');
+    if (!source) return '';
+    try {
+        const clean = source.split('?')[0].split('#')[0];
+        return decodeURIComponent(clean.split('/').pop() || '');
+    } catch {
+        return source.split('/').pop() || '';
+    }
+}
+
+export function isClutterFilename(filename) {
+    if (!filename) return false;
+    return /_\.pic\./i.test(filename)
+        || /^AILab Tools/i.test(filename)
+        || /^Photo (Editor|from AILab)/i.test(filename)
+        || /^Image from AILab/i.test(filename)
+        || /^AgACAg[A-Za-z0-9_-]{12,}/i.test(filename);
+}
+
+export function detectFilmFromFilename(filename) {
+    if (!filename) return '';
+    for (const [pattern, label] of FILM_PREFIX_MAP) {
+        if (pattern.test(filename)) {
+            return label;
+        }
+    }
+    if (/^(IMG|DSC|DSCF|R00|PXL)_/i.test(filename)) {
+        return '相机原片';
+    }
+    if (isClutterFilename(filename)) {
+        return '随手存';
+    }
+    return '';
+}
+
+export function detectDateFromFilename(filename) {
+    if (!filename) return '';
+    const match = filename.match(
+        /(20\d{2})[-_](\d{2})[-_](\d{2})[ T_-](\d{2})(\d{2})(\d{2})?/
+    );
+    if (match) {
+        return `${match[1]}.${match[2]}.${match[3]} ${match[4]}:${match[5]}`;
+    }
+    const dateOnly = filename.match(/(20\d{2})[-_](\d{2})[-_](\d{2})/);
+    if (dateOnly) {
+        return `${dateOnly[1]}.${dateOnly[2]}.${dateOnly[3]}`;
+    }
+    return '';
+}
+
+export function formatShutterSpeed(exposure) {
+    const value = Number(exposure);
+    if (!Number.isFinite(value) || value <= 0) {
+        return '';
+    }
+    return value < 1
+        ? `1/${Math.round(1 / value)}s`
+        : `${Number(value.toFixed(1))}s`;
+}
+
+export function formatExifTimestamp(value) {
+    if (typeof value === 'string' && value.trim()) {
+        const normalized = value.trim().replace(/^(\d{4}):(\d{2}):(\d{2})/, '$1-$2-$3');
+        const parsed = new Date(normalized);
+        if (!Number.isNaN(parsed.getTime())) {
+            return formatDateObject(parsed);
+        }
+        return value.trim();
+    }
+    if (Number.isFinite(value) && value > 0) {
+        // exif-parser returns EXIF timestamps in seconds using UTC fields for local wall time.
+        const date = new Date(value * 1000);
+        if (!Number.isNaN(date.getTime())) {
+            const y = date.getUTCFullYear();
+            const m = String(date.getUTCMonth() + 1).padStart(2, '0');
+            const d = String(date.getUTCDate()).padStart(2, '0');
+            const hh = String(date.getUTCHours()).padStart(2, '0');
+            const mm = String(date.getUTCMinutes()).padStart(2, '0');
+            return `${y}.${m}.${d} ${hh}:${mm}`;
+        }
+    }
+    return '';
+}
+
+function formatDateObject(date) {
+    const y = date.getFullYear();
+    const m = String(date.getMonth() + 1).padStart(2, '0');
+    const d = String(date.getDate()).padStart(2, '0');
+    const hh = String(date.getHours()).padStart(2, '0');
+    const mm = String(date.getMinutes()).padStart(2, '0');
+    return `${y}.${m}.${d} ${hh}:${mm}`;
+}
+
 export function getGalleryItemId(item, index) {
     const candidate = item.slug || item.id || item.key;
     return typeof candidate === 'string' && candidate.length > 0
@@ -122,6 +234,30 @@ export function normalizeGalleryItem(item, index) {
             .sort((a, b) => a.width - b.width)
         : [];
 
+    const filename = extractFilename(item);
+    const inferredFilm = detectFilmFromFilename(filename);
+    const film = typeof item.film === 'string' && item.film.trim()
+        ? item.film.trim()
+        : (typeof item.series === 'string' && item.series.trim()
+            ? item.series.trim()
+            : inferredFilm);
+
+    const dateLabel = typeof item.dateLabel === 'string' && item.dateLabel.trim()
+        ? item.dateLabel.trim()
+        : (item.capturedAt
+            ? formatExifTimestamp(item.capturedAt)
+            : detectDateFromFilename(filename));
+
+    const palette = Array.isArray(item.palette)
+        ? item.palette
+            .filter((hex) => typeof hex === 'string' && /^#[0-9a-f]{3,8}$/i.test(hex.trim()))
+            .slice(0, 5)
+        : [];
+
+    const moods = Array.isArray(item.moods)
+        ? item.moods.filter((m) => typeof m === 'string' && m.trim()).map((m) => m.trim())
+        : [];
+
     return {
         ...item,
         id: getGalleryItemId(item, index),
@@ -129,12 +265,25 @@ export function normalizeGalleryItem(item, index) {
         height: height > 0 ? height : 0,
         variants,
         title: typeof item.title === 'string' ? item.title.trim() : '',
-        caption: typeof item.caption === 'string' ? item.caption.trim() : '',
+        caption: typeof item.story === 'string' && item.story.trim()
+            ? item.story.trim()
+            : (typeof item.caption === 'string' ? item.caption.trim() : ''),
         alt: typeof item.alt === 'string' ? item.alt.trim() : '',
         series: typeof item.series === 'string' ? item.series.trim() : '',
         year: typeof item.year === 'string' || Number.isFinite(item.year)
             ? String(item.year)
-            : '',
+            : (dateLabel ? dateLabel.slice(0, 4) : ''),
+        film,
+        dateLabel,
+        city: typeof item.city === 'string' ? item.city.trim() : '',
+        camera: typeof item.camera === 'string' ? item.camera.trim() : '',
+        lqip: typeof item.lqip === 'string' ? item.lqip.trim() : '',
+        palette,
+        moods,
+        featured: item.featured === true,
+        featuredRank: Number.isFinite(Number(item.featuredRank)) ? Number(item.featuredRank) : Number.POSITIVE_INFINITY,
+        isClutter: item.inbox === true || isClutterFilename(filename),
+        exif: item.exif && typeof item.exif === 'object' ? item.exif : null,
     };
 }
 

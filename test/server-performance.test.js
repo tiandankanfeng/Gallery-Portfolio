@@ -508,3 +508,146 @@ test('GET /config is cached and returns the normalized public image base URL', a
     /max-age=86400/
   );
 });
+
+test('GET /images accepts webp and avif assets alongside jpeg and png', async () => {
+  sentCommands.length = 0;
+  sendImplementation = async () => ({
+    Contents: [
+      { Key: 'gallery/moment-01.webp' },
+      { Key: 'gallery/moment-02.avif' },
+      { Key: 'gallery/notes.txt' },
+    ],
+    IsTruncated: false,
+  });
+
+  const res = createResponse();
+  await routes.get('/images')({ query: { limit: '10' } }, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body.items.map((item) => item.key), [
+    'gallery/moment-01.webp',
+    'gallery/moment-02.avif',
+  ]);
+});
+
+test('GET /exif returns rich camera fields while stripping GPS coordinates', async () => {
+  sentCommands.length = 0;
+  sendImplementation = async () => ({
+    Body: Readable.from([Buffer.from('jpeg-header')]),
+    ContentLength: 11,
+  });
+  parseImplementation = () => ({
+    imageSize: { width: 4032, height: 3024 },
+    tags: {
+      Make: 'Apple',
+      Model: 'iPhone 13 Pro Max',
+      LensModel: '5.7mm f/1.5',
+      FNumber: 1.5,
+      ExposureTime: 0.004,
+      ISO: 50,
+      FocalLength: 5.7,
+      FocalLengthIn35mmFormat: 44,
+      DateTimeOriginal: 1733591018,
+      GPSLatitude: 5.9804,
+      GPSLongitude: 116.0735,
+    },
+  });
+
+  const res = createResponse();
+  await routes.get('/exif/:key')({
+    params: { key: 'gallery/135ne-sunset.jpg' },
+  }, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.Model, 'iPhone 13 Pro Max');
+  assert.equal(res.body.FocalLengthIn35mmFormat, 44);
+  assert.equal(res.body.DateTimeOriginal, 1733591018);
+  assert.equal(res.body.ImageWidth, 4032);
+  assert.equal('GPSLatitude' in res.body, false);
+  assert.equal('GPSLongitude' in res.body, false);
+});
+
+test('GET /manifest serves cached manifest JSON from R2 and maps missing manifest to 404', async () => {
+  sentCommands.length = 0;
+  sendImplementation = async (command) => {
+    assert.ok(command instanceof GetObjectCommand);
+    assert.equal(command.input.Key, 'gallery/gallery-manifest.json');
+    return {
+      Body: Readable.from([Buffer.from(JSON.stringify({ items: [{ id: 'm1' }] }))]),
+      ContentLength: 23,
+    };
+  };
+
+  const okRes = createResponse();
+  await routes.get('/manifest')({}, okRes);
+  assert.equal(okRes.statusCode, 200);
+  assert.deepEqual(okRes.body, { items: [{ id: 'm1' }] });
+  assert.match(okRes.headers.get('vercel-cdn-cache-control'), /stale-while-revalidate=86400/);
+
+  sendImplementation = async () => {
+    const err = new Error('not found');
+    err.name = 'NoSuchKey';
+    throw err;
+  };
+  const missRes = createResponse();
+  await routes.get('/manifest')({}, missRes);
+  assert.equal(missRes.statusCode, 404);
+});
+
+test('listManifestPage paginates with opaque cursors and hydrates public URLs from IMAGE_BASE_URL', () => {
+  const manifestItems = [
+    {
+      id: 'm1',
+      key: 'gallery/135ne 2024-12-08.jpg',
+      original: 'https://old-r2.dev/gallery/135ne%202024-12-08.jpg',
+      thumbnail: 'https://old-r2.dev/gallery/preview/135ne%202024-12-08.jpg',
+      hasPreview: true,
+      film: '135 NE',
+    },
+    {
+      id: 'm2',
+      key: 'gallery/canon-r50.webp',
+      original: 'https://old-r2.dev/gallery/canon-r50.webp',
+      thumbnail: 'https://old-r2.dev/gallery/canon-r50.webp',
+      hasPreview: false,
+      film: 'Canon R50',
+    },
+    {
+      id: 'm3',
+      key: 'gallery/fxn.jpg',
+      original: 'https://old-r2.dev/gallery/fxn.jpg',
+      thumbnail: 'https://old-r2.dev/gallery/preview/fxn.jpg',
+      hasPreview: true,
+      film: 'FXN R',
+    },
+  ];
+
+  const first = server._test.listManifestPage(manifestItems, 2, undefined);
+  assert.equal(first.items.length, 2);
+  assert.equal(first.truncated, true);
+  assert.ok(first.nextCursor);
+  assert.equal(
+    first.items[0].original,
+    'https://images.example.com/gallery/135ne%202024-12-08.jpg'
+  );
+  assert.equal(
+    first.items[0].thumbnail,
+    'https://images.example.com/gallery/preview/135ne%202024-12-08.jpg'
+  );
+  assert.equal(
+    first.items[1].thumbnail,
+    'https://images.example.com/gallery/canon-r50.webp'
+  );
+
+  const token = server._test.decodeImageCursor(first.nextCursor);
+  const second = server._test.listManifestPage(manifestItems, 2, token);
+  assert.equal(second.items.length, 1);
+  assert.equal(second.items[0].id, 'm3');
+  assert.equal(second.nextCursor, null);
+  assert.equal(second.truncated, false);
+
+  assert.throws(
+    () => server._test.listManifestPage(manifestItems, 2, 'not-a-manifest-token'),
+    /Invalid cursor/
+  );
+});

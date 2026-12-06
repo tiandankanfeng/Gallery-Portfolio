@@ -199,7 +199,7 @@ document.addEventListener('DOMContentLoaded', () => {
         return { columns: 6, batchSize: 25 };
     }
 
-    function updateLayout({ force = false, preserveAnchor = false } = {}) {
+    function updateLayout({ force = false, preserveAnchor = false, useSavedAnchor = false } = {}) {
         const viewportWidth = Math.min(
             window.innerWidth || Infinity,
             document.documentElement.clientWidth || Infinity
@@ -210,7 +210,7 @@ document.addEventListener('DOMContentLoaded', () => {
         columnCount = layout.columns;
         masonry.setColumnCount(columnCount);
         if (force || columnsChanged || imageRecords.length > 0) {
-            masonry.layoutNow({ preserveAnchor });
+            masonry.layoutNow({ preserveAnchor, useSavedAnchor });
         }
     }
 
@@ -1174,6 +1174,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         header?.classList.toggle('is-hidden', headerHidden);
         lastScrollY = currentScrollY;
+        masonry.rememberAnchor();
     }
 
     /* Darkroom Event Bindings */
@@ -1221,7 +1222,7 @@ document.addEventListener('DOMContentLoaded', () => {
     loadMoreButton.addEventListener('click', () => loadNextImages('manual'));
     retryButton?.addEventListener('click', loadGalleryData);
 
-    window.addEventListener('resize', () => {
+    function scheduleResizeLayout() {
         if (resizeFrame) {
             return;
         }
@@ -1229,12 +1230,15 @@ document.addEventListener('DOMContentLoaded', () => {
         resizeFrame = requestAnimationFrame(() => {
             resizeFrame = 0;
             galleryElement.style.removeProperty('margin-top');
-            updateLayout({ preserveAnchor: true });
+            updateLayout({ preserveAnchor: true, useSavedAnchor: true });
             requestAnimationFrame(() => {
                 autoLoadSuspended = false;
+                masonry.rememberAnchor();
             });
         });
-    }, { passive: true });
+    }
+
+    window.addEventListener('resize', scheduleResizeLayout, { passive: true });
 
     if ('ResizeObserver' in window) {
         let lastObservedWidth = Math.round(galleryElement.clientWidth);
@@ -1242,7 +1246,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const nextWidth = Math.round(galleryElement.clientWidth);
             if (nextWidth > 0 && nextWidth !== lastObservedWidth) {
                 lastObservedWidth = nextWidth;
-                updateLayout({ preserveAnchor: window.scrollY > 0 });
+                scheduleResizeLayout();
             }
         });
         galleryObserver.observe(galleryElement);

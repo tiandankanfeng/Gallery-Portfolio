@@ -26,6 +26,11 @@ export class MasonryLayout {
         this.columnCount = 1;
         this.mode = 'masonry';
         this.frame = 0;
+        this.savedAnchor = null;
+    }
+
+    rememberAnchor() {
+        this.savedAnchor = this.captureAnchor();
     }
 
     setColumnCount(columnCount) {
@@ -59,6 +64,7 @@ export class MasonryLayout {
             this.frame = 0;
         }
         this.records = [];
+        this.savedAnchor = null;
         this.container.replaceChildren();
         this.container.style.removeProperty('height');
     }
@@ -141,7 +147,7 @@ export class MasonryLayout {
         });
     }
 
-    layoutNow({ preserveAnchor = false } = {}) {
+    layoutNow({ preserveAnchor = false, useSavedAnchor = false } = {}) {
         if (this.mode === 'contact') {
             this.container.style.removeProperty('height');
             this.records.forEach((record) => {
@@ -152,7 +158,14 @@ export class MasonryLayout {
             return;
         }
 
-        const anchor = preserveAnchor ? this.captureAnchor() : null;
+        const anchor = preserveAnchor
+            ? ((useSavedAnchor
+                && window.scrollY > 0
+                && this.savedAnchor?.wrapper?.isConnected
+                && !this.savedAnchor.wrapper.hidden)
+                ? this.savedAnchor
+                : this.captureAnchor())
+            : null;
         const styles = getComputedStyle(this.container);
         const paddingLeft = Number.parseFloat(styles.paddingLeft) || 0;
         const paddingRight = Number.parseFloat(styles.paddingRight) || 0;
